@@ -1,0 +1,8 @@
+{
+  "name": "E-VOTE UKIN UKPPPG",
+  "description": "Electronic Voting Recommendation System for Uji Kinerja UKPPPG Universitas Hamzanwadi",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

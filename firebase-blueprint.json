@@ -1,0 +1,282 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Akun pengguna aplikasi pendaftaran calon penguji UKIN-UKPPPG Universitas Hamzanwadi (super_admin, admin, calon_penguji, pimpinan, pemilih).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "employee_id": { "type": "string" },
+        "institution": { "type": "string" },
+        "faculty": { "type": "string" },
+        "study_program": { "type": "string" },
+        "position": { "type": "string" },
+        "phone": { "type": "string" },
+        "photo_url": { "type": "string" },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "calon_penguji", "pimpinan", "pemilih"] },
+        "is_active": { "type": "boolean" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["uid", "name", "email", "role", "is_active", "created_at"]
+    },
+    "Candidate": {
+      "title": "Candidate",
+      "description": "Data calon penguji UKIN-UKPPPG unsur Dosen dan Guru Pamong beserta jalur pendaftaran dan status verifikasi.",
+      "type": "object",
+      "properties": {
+        "candidate_id": { "type": "string" },
+        "name": { "type": "string" },
+        "front_title": { "type": "string" },
+        "academic_title": { "type": "string" },
+        "photo_url": { "type": "string" },
+        "candidate_type": { "type": "string", "enum": ["dosen", "guru_pamong"] },
+        "institution": { "type": "string" },
+        "faculty": { "type": "string" },
+        "study_program": { "type": "string" },
+        "academic_rank": { "type": "string" },
+        "education": { "type": "string" },
+        "nidn_or_nuptk": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "expertise": { "type": "string" },
+        "teaching_experience": { "type": "number" },
+        "mentor_experience": { "type": "number" },
+        "ppg_involvement": { "type": "boolean" },
+        "certification": { "type": "string" },
+        "linearity": { "type": "boolean" },
+        "applicant_uid": { "type": "string" },
+        "registration_source": { "type": "string", "enum": ["mandiri", "undangan", "admin"] },
+        "invitation_id": { "type": "string" },
+        "wave_id": { "type": "string" },
+        "submitted_at": { "type": "string" },
+        "eligibility_status": {
+          "type": "string",
+          "enum": ["draft", "menunggu_verifikasi", "dalam_pemeriksaan", "memenuhi_syarat", "tidak_memenuhi_syarat", "perlu_perbaikan"]
+        },
+        "verification_notes": { "type": "string" },
+        "checklist": { "type": "object" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["candidate_id", "name", "candidate_type", "institution", "eligibility_status", "checklist", "created_at", "updated_at"]
+    },
+    "CandidateDocument": {
+      "title": "CandidateDocument",
+      "description": "Dokumen administrasi dan persyaratan yang diunggah oleh calon penguji atau administrator.",
+      "type": "object",
+      "properties": {
+        "document_id": { "type": "string" },
+        "candidate_id": { "type": "string" },
+        "applicant_uid": { "type": "string" },
+        "document_type": { "type": "string" },
+        "file_name": { "type": "string" },
+        "file_url": { "type": "string" },
+        "verification_status": { "type": "string", "enum": ["menunggu", "disetujui", "ditolak", "perlu_perbaikan"] },
+        "verification_notes": { "type": "string" },
+        "verified_by": { "type": "string" },
+        "verified_at": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["document_id", "candidate_id", "document_type", "file_name", "file_url", "verification_status", "created_at"]
+    },
+    "CandidateInvitation": {
+      "title": "CandidateInvitation",
+      "description": "Undangan resmi pendaftaran calon penguji yang diterbitkan oleh administrator untuk mekanisme pendaftaran undangan maupun kombinasi.",
+      "type": "object",
+      "properties": {
+        "invitation_id": { "type": "string" },
+        "invitation_code": { "type": "string" },
+        "invited_email": { "type": "string" },
+        "invited_name": { "type": "string" },
+        "candidate_type": { "type": "string", "enum": ["dosen", "guru_pamong"] },
+        "institution": { "type": "string" },
+        "faculty": { "type": "string" },
+        "study_program": { "type": "string" },
+        "nidn_or_nuptk": { "type": "string" },
+        "phone": { "type": "string" },
+        "candidate_id": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "claimed", "completed", "revoked"] },
+        "invited_by": { "type": "string" },
+        "claimed_by_uid": { "type": "string" },
+        "claimed_at": { "type": "string" },
+        "notes": { "type": "string" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["invitation_id", "invitation_code", "invited_email", "invited_name", "candidate_type", "institution", "status", "invited_by", "created_at", "updated_at"]
+    },
+    "VotingEvent": {
+      "title": "VotingEvent",
+      "description": "Periode atau gelombang pendaftaran dan seleksi calon penguji UKIN-UKPPPG.",
+      "type": "object",
+      "properties": {
+        "event_id": { "type": "string" },
+        "event_number": { "type": "string" },
+        "event_name": { "type": "string" },
+        "description": { "type": "string" },
+        "period_label": { "type": "string" },
+        "start_date": { "type": "string" },
+        "end_date": { "type": "string" },
+        "max_selections": { "type": "number" },
+        "candidate_mode": { "type": "string", "enum": ["gabung", "pisah"] },
+        "status": { "type": "string", "enum": ["draft", "akan_datang", "sedang_berlangsung", "ditutup", "selesai", "dibatalkan"] },
+        "show_results": { "type": "boolean" },
+        "voting_rules": { "type": "string" },
+        "created_by": { "type": "string" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["event_id", "event_name", "start_date", "end_date", "max_selections", "candidate_mode", "status", "created_by", "created_at"]
+    },
+    "EventCandidate": {
+      "title": "EventCandidate",
+      "description": "Relasi gelombang seleksi dengan calon penguji yang memenuhi syarat.",
+      "type": "object",
+      "properties": {
+        "event_id": { "type": "string" },
+        "candidate_id": { "type": "string" },
+        "candidate_type": { "type": "string", "enum": ["dosen", "guru_pamong"] },
+        "added_at": { "type": "string" }
+      },
+      "required": ["event_id", "candidate_id", "added_at"]
+    },
+    "EventVoter": {
+      "title": "EventVoter",
+      "description": "Peserta panel penilai atau pemilih pada gelombang seleksi (jika diaktifkan).",
+      "type": "object",
+      "properties": {
+        "event_id": { "type": "string" },
+        "voter_uid": { "type": "string" },
+        "eligibility_status": { "type": "string", "enum": ["eligible", "ineligible"] },
+        "participation_status": { "type": "string", "enum": ["belum", "sudah"] }
+      },
+      "required": ["event_id", "voter_uid", "eligibility_status", "participation_status"]
+    },
+    "VoterParticipation": {
+      "title": "VoterParticipation",
+      "description": "Catatan partisipasi unik per kegiatan.",
+      "type": "object",
+      "properties": {
+        "participation_id": { "type": "string" },
+        "event_id": { "type": "string" },
+        "voter_uid": { "type": "string" },
+        "status": { "type": "string", "enum": ["submitted"] },
+        "submitted_at": { "type": "string" },
+        "receipt_id": { "type": "string" }
+      },
+      "required": ["participation_id", "event_id", "voter_uid", "status", "submitted_at", "receipt_id"]
+    },
+    "Ballot": {
+      "title": "Ballot",
+      "description": "Rekapitulasi suara anonim tanpa identitas pengguna.",
+      "type": "object",
+      "properties": {
+        "ballot_id": { "type": "string" },
+        "event_id": { "type": "string" },
+        "selected_candidate_ids": { "type": "array", "items": { "type": "string" } },
+        "submitted_at": { "type": "string" }
+      },
+      "required": ["ballot_id", "event_id", "selected_candidate_ids", "submitted_at"]
+    },
+    "EventTally": {
+      "title": "EventTally",
+      "description": "Rekapitulasi terpublikasi per gelombang.",
+      "type": "object",
+      "properties": {
+        "event_id": { "type": "string" },
+        "total_ballots": { "type": "number" },
+        "total_selections": { "type": "number" },
+        "candidate_counts": { "type": "object" },
+        "is_published": { "type": "boolean" },
+        "published_at": { "type": "string" },
+        "published_by": { "type": "string" }
+      },
+      "required": ["event_id", "total_ballots", "total_selections", "candidate_counts", "is_published"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Jejak audit append-only seluruh aktivitas sistem.",
+      "type": "object",
+      "properties": {
+        "log_id": { "type": "string" },
+        "actor_uid": { "type": "string" },
+        "actor_name": { "type": "string" },
+        "action": { "type": "string" },
+        "target_type": { "type": "string" },
+        "target_id": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "description": { "type": "string" }
+      },
+      "required": ["log_id", "actor_uid", "action", "target_type", "target_id", "timestamp", "description"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Pengumuman resmi LPTK PPG Universitas Hamzanwadi.",
+      "type": "object",
+      "properties": {
+        "announcement_id": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "created_at": { "type": "string" },
+        "is_active": { "type": "boolean" }
+      },
+      "required": ["announcement_id", "title", "content", "created_at", "is_active"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Notifikasi dalam aplikasi untuk pendaftar maupun administrator.",
+      "type": "object",
+      "properties": {
+        "notification_id": { "type": "string" },
+        "target_uid": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "type": { "type": "string", "enum": ["info", "event", "reminder", "verification"] },
+        "event_id": { "type": "string" },
+        "is_read": { "type": "boolean" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["notification_id", "target_uid", "title", "message", "type", "is_read", "created_at"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Konfigurasi sistem dan mekanisme pendaftaran (terbuka, undangan, atau kombinasi).",
+      "type": "object",
+      "properties": {
+        "app_name": { "type": "string" },
+        "full_name": { "type": "string" },
+        "slogan": { "type": "string" },
+        "institution_name": { "type": "string" },
+        "contact_email": { "type": "string" },
+        "contact_phone": { "type": "string" },
+        "contact_address": { "type": "string" },
+        "registration_mode": { "type": "string", "enum": ["terbuka", "undangan", "kombinasi"] },
+        "registration_open": { "type": "boolean" },
+        "default_max_selections": { "type": "number" },
+        "require_integrity_statement": { "type": "boolean" },
+        "report_footer_note": { "type": "string" },
+        "updated_at": { "type": "string" },
+        "updated_by": { "type": "string" }
+      },
+      "required": ["app_name", "institution_name", "registration_mode", "registration_open", "default_max_selections", "require_integrity_statement"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": { "$ref": "#/entities/User" }, "description": "Profil pengguna dan hak akses RBAC" },
+    "/candidates/{candidateId}": { "schema": { "$ref": "#/entities/Candidate" }, "description": "Berkas pendaftaran dan profil calon penguji UKIN-UKPPPG" },
+    "/candidate_documents/{documentId}": { "schema": { "$ref": "#/entities/CandidateDocument" }, "description": "Dokumen persyaratan yang diunggah calon penguji" },
+    "/candidate_invitations/{invitationId}": { "schema": { "$ref": "#/entities/CandidateInvitation" }, "description": "Daftar undangan pendaftaran calon penguji oleh admin" },
+    "/voting_events/{eventId}": { "schema": { "$ref": "#/entities/VotingEvent" }, "description": "Gelombang atau periode pendaftaran dan seleksi" },
+    "/event_candidates/{linkId}": { "schema": { "$ref": "#/entities/EventCandidate" }, "description": "Calon terdaftar per gelombang" },
+    "/event_voters/{linkId}": { "schema": { "$ref": "#/entities/EventVoter" }, "description": "Penilai atau pemilih per gelombang" },
+    "/voter_participation/{participationId}": { "schema": { "$ref": "#/entities/VoterParticipation" }, "description": "Bukti partisipasi per gelombang" },
+    "/ballots/{ballotId}": { "schema": { "$ref": "#/entities/Ballot" }, "description": "Rekapitulasi anonim" },
+    "/event_tallies/{eventId}": { "schema": { "$ref": "#/entities/EventTally" }, "description": "Rekapitulasi terpublikasi" },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Log audit append-only" },
+    "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Pengumuman resmi LPTK" },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/AppNotification" }, "description": "Notifikasi pengguna" },
+    "/system_settings/{settingId}": { "schema": { "$ref": "#/entities/SystemSettings" }, "description": "Konfigurasi global mekanisme pendaftaran" }
+  }
+}

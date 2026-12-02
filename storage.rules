@@ -1,0 +1,40 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidDocumentUpload() {
+      return request.resource.size <= 10 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('application/pdf') ||
+          request.resource.contentType.matches('image/jpeg') ||
+          request.resource.contentType.matches('image/png')
+        );
+    }
+
+    function isValidImageUpload() {
+      return request.resource.size <= 5 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/jpeg') ||
+          request.resource.contentType.matches('image/png')
+        );
+    }
+
+    match /candidate_documents/{candidateId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isValidDocumentUpload();
+    }
+
+    match /candidate_photos/{candidateId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isValidImageUpload();
+    }
+
+    match /user_photos/{uid}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.auth.uid == uid && isValidImageUpload();
+    }
+  }
+}

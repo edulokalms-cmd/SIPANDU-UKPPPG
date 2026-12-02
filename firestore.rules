@@ -1,0 +1,818 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 0. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 1. Primitive & RBAC Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function authEmailLower() {
+      return ('email' in request.auth.token && request.auth.token.email is string)
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedUser() && authEmailLower() == 'edulokalms@gmail.com';
+    }
+
+    function isActiveUser() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isVerifiedUser() && (
+        isBootstrappedSuperAdmin() ||
+        (exists(userPath) && get(userPath).data.is_active == true)
+      );
+    }
+
+    function isSuperAdmin() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = (isVerifiedUser() && exists(userPath)) ? get(userPath).data : null;
+      return isBootstrappedSuperAdmin() || (u != null && u.is_active == true && u.role == 'super_admin');
+    }
+
+    function isAdmin() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = (isVerifiedUser() && exists(userPath)) ? get(userPath).data : null;
+      return isBootstrappedSuperAdmin() || (u != null && u.is_active == true && u.role in ['super_admin', 'admin']);
+    }
+
+    function isPimpinan() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = (isVerifiedUser() && exists(userPath)) ? get(userPath).data : null;
+      return u != null && u.is_active == true && u.role == 'pimpinan';
+    }
+
+    function isAdminOrPimpinan() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = (isVerifiedUser() && exists(userPath)) ? get(userPath).data : null;
+      return isBootstrappedSuperAdmin() || (u != null && u.is_active == true && u.role in ['super_admin', 'admin', 'pimpinan']);
+    }
+
+    function isRegistrationOpen() {
+      let cfgPath = /databases/$(database)/documents/system_settings/app_config;
+      let cfg = exists(cfgPath) ? get(cfgPath).data : null;
+      return cfg == null
+        || !('registration_open' in cfg)
+        || cfg.registration_open == null
+        || cfg.registration_open == true;
+    }
+
+    function isInvitedOwnerForCandidate(invitationId) {
+      let invPath = /databases/$(database)/documents/candidate_invitations/$(invitationId);
+      let inv = exists(invPath) ? get(invPath).data : null;
+      return inv != null
+        && inv.invited_email.lower() == authEmailLower()
+        && inv.status in ['pending', 'claimed', 'completed'];
+    }
+
+    function canCreateCandidate(data) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = exists(userPath) ? get(userPath).data : null;
+      let isUserAdmin = isBootstrappedSuperAdmin() || (u != null && u.is_active == true && u.role in ['super_admin', 'admin']);
+      let isUserActive = isBootstrappedSuperAdmin() || (u != null && u.is_active == true);
+
+      let cfgPath = /databases/$(database)/documents/system_settings/app_config;
+      let cfg = exists(cfgPath) ? get(cfgPath).data : null;
+      let regOpen = cfg == null || !('registration_open' in cfg) || cfg.registration_open == null || cfg.registration_open == true;
+      let regMode = (cfg != null && 'registration_mode' in cfg && cfg.registration_mode in ['terbuka', 'undangan', 'kombinasi'])
+        ? cfg.registration_mode
+        : 'kombinasi';
+
+      return isUserAdmin || (
+        isUserActive
+        && regOpen
+        && data.applicant_uid == request.auth.uid
+        && data.eligibility_status in ['draft', 'menunggu_verifikasi']
+        && (
+          (data.registration_source == 'mandiri' && regMode in ['terbuka', 'kombinasi']) ||
+          (
+            data.registration_source == 'undangan'
+            && regMode in ['undangan', 'kombinasi', 'terbuka']
+            && 'invitation_id' in data
+            && isValidId(data.invitation_id)
+            && isInvitedOwnerForCandidate(data.invitation_id)
+          )
+        )
+      );
+    }
+
+    function canUpdateCandidate(incomingData, existingData) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = exists(userPath) ? get(userPath).data : null;
+      let isUserAdmin = isBootstrappedSuperAdmin() || (u != null && u.is_active == true && u.role in ['super_admin', 'admin']);
+      let isUserActive = isBootstrappedSuperAdmin() || (u != null && u.is_active == true);
+
+      return isUserAdmin || (
+        isUserActive
+        && 'applicant_uid' in existingData
+        && existingData.applicant_uid == request.auth.uid
+        && incomingData.applicant_uid == existingData.applicant_uid
+        && existingData.eligibility_status in ['draft', 'perlu_perbaikan', 'menunggu_verifikasi']
+        && incomingData.eligibility_status in ['draft', 'menunggu_verifikasi', existingData.eligibility_status]
+        && incomingData.diff(existingData).affectedKeys().hasOnly([
+          'name', 'front_title', 'academic_title', 'photo_url', 'candidate_type', 'institution',
+          'faculty', 'study_program', 'academic_rank', 'education', 'nidn_or_nuptk',
+          'email', 'phone', 'expertise', 'teaching_experience', 'mentor_experience',
+          'ppg_involvement', 'certification', 'linearity', 'checklist',
+          'eligibility_status', 'wave_id', 'submitted_at', 'updated_at'
+        ])
+      ) || (
+        isUserActive
+        && 'registration_source' in existingData
+        && existingData.registration_source == 'undangan'
+        && (!('applicant_uid' in existingData) || existingData.applicant_uid == '')
+        && 'invitation_id' in existingData
+        && isValidId(existingData.invitation_id)
+        && isInvitedOwnerForCandidate(existingData.invitation_id)
+        && incomingData.applicant_uid == request.auth.uid
+        && incomingData.diff(existingData).affectedKeys().hasOnly(['applicant_uid', 'updated_at'])
+      );
+    }
+
+    function canUpdateInvitation(incomingData, existingData) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = exists(userPath) ? get(userPath).data : null;
+      let isUserAdmin = isBootstrappedSuperAdmin() || (u != null && u.is_active == true && u.role in ['super_admin', 'admin']);
+      let isUserActive = isBootstrappedSuperAdmin() || (u != null && u.is_active == true);
+
+      let cfgPath = /databases/$(database)/documents/system_settings/app_config;
+      let cfg = exists(cfgPath) ? get(cfgPath).data : null;
+      let regOpen = cfg == null || !('registration_open' in cfg) || cfg.registration_open == null || cfg.registration_open == true;
+      let regMode = (cfg != null && 'registration_mode' in cfg && cfg.registration_mode in ['terbuka', 'undangan', 'kombinasi'])
+        ? cfg.registration_mode
+        : 'kombinasi';
+
+      return isUserAdmin || (
+        isUserActive
+        && regOpen
+        && regMode in ['undangan', 'kombinasi', 'terbuka']
+        && existingData.invited_email.lower() == authEmailLower()
+        && existingData.status in ['pending', 'claimed']
+        && incomingData.status in ['claimed', 'completed']
+        && incomingData.claimed_by_uid == request.auth.uid
+        && incomingData.diff(existingData).affectedKeys().hasOnly(['status', 'claimed_by_uid', 'claimed_at', 'candidate_id', 'updated_at'])
+      );
+    }
+
+    function canCreateUserDoc(uid, data) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = exists(userPath) ? get(userPath).data : null;
+      let isUserSuperAdmin = isBootstrappedSuperAdmin() || (u != null && u.is_active == true && u.role == 'super_admin');
+      let isUserAdmin = isUserSuperAdmin || (u != null && u.is_active == true && u.role == 'admin');
+
+      return isUserSuperAdmin
+        || (isBootstrappedSuperAdmin() && isOwner(uid) && data.role == 'super_admin' && data.is_active == true)
+        || (isUserAdmin && data.role in ['calon_penguji', 'pemilih'])
+        || (isOwner(uid) && data.role == 'calon_penguji' && data.is_active == true && isRegistrationOpen());
+    }
+
+    // 2. Entity Schema Validators
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'is_active', 'created_at'])
+        && data.keys().hasOnly([
+          'uid', 'name', 'email', 'employee_id', 'institution', 'faculty',
+          'study_program', 'position', 'phone', 'photo_url', 'role', 'is_active', 'created_at'
+        ])
+        && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 150
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.role in ['super_admin', 'admin', 'calon_penguji', 'pimpinan', 'pemilih']
+        && data.is_active is bool
+        && data.created_at is timestamp
+        && (!('employee_id' in data) || isValidString(data.employee_id, 60))
+        && (!('institution' in data) || isValidString(data.institution, 150))
+        && (!('faculty' in data) || isValidString(data.faculty, 150))
+        && (!('study_program' in data) || isValidString(data.study_program, 150))
+        && (!('position' in data) || isValidString(data.position, 150))
+        && (!('phone' in data) || isValidString(data.phone, 40))
+        && (!('photo_url' in data) || isValidString(data.photo_url, 200000));
+    }
+
+    function isValidChecklist(c) {
+      return c is map
+        && c.keys().hasAll([
+          'wni', 'aktif_ppg', 'izin_pimpinan', 'pakta_integritas', 'identitas_pendidik',
+          'pendidikan_minimal', 'jabatan_atau_pengalaman_pamong', 'sertifikat_pendidik_linier',
+          'pengalaman_mengajar_5th', 'melek_digital', 'internet_stabil'
+        ])
+        && c.keys().hasOnly([
+          'wni', 'aktif_ppg', 'izin_pimpinan', 'pakta_integritas', 'identitas_pendidik',
+          'pendidikan_minimal', 'jabatan_atau_pengalaman_pamong', 'sertifikat_pendidik_linier',
+          'pengalaman_mengajar_5th', 'melek_digital', 'internet_stabil'
+        ])
+        && c.wni is bool
+        && c.aktif_ppg is bool
+        && c.izin_pimpinan is bool
+        && c.pakta_integritas is bool
+        && c.identitas_pendidik is bool
+        && c.pendidikan_minimal is bool
+        && c.jabatan_atau_pengalaman_pamong is bool
+        && c.sertifikat_pendidik_linier is bool
+        && c.pengalaman_mengajar_5th is bool
+        && c.melek_digital is bool
+        && c.internet_stabil is bool;
+    }
+
+    function isValidCandidate(data) {
+      return data.keys().hasAll([
+        'candidate_id', 'name', 'candidate_type', 'institution',
+        'eligibility_status', 'checklist', 'created_at', 'updated_at'
+      ])
+        && data.keys().hasOnly([
+          'candidate_id', 'name', 'front_title', 'academic_title', 'photo_url', 'candidate_type',
+          'institution', 'faculty', 'study_program', 'academic_rank', 'education',
+          'nidn_or_nuptk', 'email', 'phone', 'expertise', 'teaching_experience',
+          'mentor_experience', 'ppg_involvement', 'certification', 'linearity',
+          'applicant_uid', 'registration_source', 'invitation_id', 'wave_id', 'submitted_at',
+          'eligibility_status', 'verification_notes', 'checklist', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.candidate_id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && data.candidate_type in ['dosen', 'guru_pamong']
+        && data.institution is string && data.institution.size() >= 2 && data.institution.size() <= 160
+        && data.eligibility_status in [
+          'draft', 'menunggu_verifikasi', 'dalam_pemeriksaan',
+          'memenuhi_syarat', 'tidak_memenuhi_syarat', 'perlu_perbaikan'
+        ]
+        && isValidChecklist(data.checklist)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp
+        && (!('front_title' in data) || isValidString(data.front_title, 80))
+        && (!('academic_title' in data) || isValidString(data.academic_title, 100))
+        && (!('photo_url' in data) || isValidString(data.photo_url, 200000))
+        && (!('faculty' in data) || isValidString(data.faculty, 150))
+        && (!('study_program' in data) || isValidString(data.study_program, 150))
+        && (!('academic_rank' in data) || isValidString(data.academic_rank, 120))
+        && (!('education' in data) || isValidString(data.education, 120))
+        && (!('nidn_or_nuptk' in data) || isValidString(data.nidn_or_nuptk, 60))
+        && (!('email' in data) || isValidString(data.email, 160))
+        && (!('phone' in data) || isValidString(data.phone, 40))
+        && (!('expertise' in data) || isValidString(data.expertise, 500))
+        && (!('teaching_experience' in data) || (data.teaching_experience is number && data.teaching_experience >= 0 && data.teaching_experience <= 65))
+        && (!('mentor_experience' in data) || (data.mentor_experience is number && data.mentor_experience >= 0 && data.mentor_experience <= 65))
+        && (!('ppg_involvement' in data) || data.ppg_involvement is bool)
+        && (!('certification' in data) || isValidString(data.certification, 200))
+        && (!('linearity' in data) || data.linearity is bool)
+        && (!('applicant_uid' in data) || isValidString(data.applicant_uid, 128))
+        && (!('registration_source' in data) || data.registration_source in ['mandiri', 'undangan', 'admin'])
+        && (!('invitation_id' in data) || isValidString(data.invitation_id, 128))
+        && (!('wave_id' in data) || isValidString(data.wave_id, 128))
+        && (!('submitted_at' in data) || data.submitted_at is timestamp)
+        && (!('verification_notes' in data) || isValidString(data.verification_notes, 1000));
+    }
+
+    function isValidCandidateDocument(data) {
+      return data.keys().hasAll([
+        'document_id', 'candidate_id', 'document_type',
+        'file_name', 'file_url', 'verification_status', 'created_at'
+      ])
+        && data.keys().hasOnly([
+          'document_id', 'candidate_id', 'applicant_uid', 'document_type', 'file_name',
+          'file_url', 'verification_status', 'verification_notes',
+          'verified_by', 'verified_at', 'created_at'
+        ])
+        && isValidId(data.document_id)
+        && isValidId(data.candidate_id)
+        && (!('applicant_uid' in data) || isValidString(data.applicant_uid, 128))
+        && data.document_type is string && data.document_type.size() >= 2 && data.document_type.size() <= 120
+        && data.file_name is string && data.file_name.size() >= 1 && data.file_name.size() <= 240
+        && data.file_url is string && data.file_url.size() >= 5 && data.file_url.size() <= 950000
+        && data.verification_status in ['menunggu', 'disetujui', 'ditolak', 'perlu_perbaikan']
+        && data.created_at is timestamp
+        && (!('verification_notes' in data) || isValidString(data.verification_notes, 600))
+        && (!('verified_by' in data) || isValidString(data.verified_by, 128))
+        && (!('verified_at' in data) || data.verified_at is timestamp);
+    }
+
+    function isValidInvitation(data) {
+      return data.keys().hasAll([
+        'invitation_id', 'invitation_code', 'invited_email', 'invited_name',
+        'candidate_type', 'institution', 'status', 'invited_by', 'created_at', 'updated_at'
+      ])
+        && data.keys().hasOnly([
+          'invitation_id', 'invitation_code', 'invited_email', 'invited_name',
+          'candidate_type', 'institution', 'faculty', 'study_program',
+          'nidn_or_nuptk', 'phone', 'candidate_id', 'status', 'invited_by',
+          'claimed_by_uid', 'claimed_at', 'notes', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.invitation_id)
+        && data.invitation_code is string && data.invitation_code.size() >= 4 && data.invitation_code.size() <= 60
+        && data.invited_email is string && data.invited_email.size() >= 5 && data.invited_email.size() <= 160
+        && data.invited_name is string && data.invited_name.size() >= 2 && data.invited_name.size() <= 160
+        && data.candidate_type in ['dosen', 'guru_pamong']
+        && data.institution is string && data.institution.size() >= 2 && data.institution.size() <= 160
+        && data.status in ['pending', 'claimed', 'completed', 'revoked']
+        && isValidId(data.invited_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp
+        && (!('faculty' in data) || isValidString(data.faculty, 150))
+        && (!('study_program' in data) || isValidString(data.study_program, 150))
+        && (!('nidn_or_nuptk' in data) || isValidString(data.nidn_or_nuptk, 60))
+        && (!('phone' in data) || isValidString(data.phone, 40))
+        && (!('candidate_id' in data) || isValidString(data.candidate_id, 128))
+        && (!('claimed_by_uid' in data) || isValidString(data.claimed_by_uid, 128))
+        && (!('claimed_at' in data) || data.claimed_at is timestamp)
+        && (!('notes' in data) || isValidString(data.notes, 600));
+    }
+
+    function isValidVotingEvent(data) {
+      return data.keys().hasAll([
+        'event_id', 'event_name', 'start_date', 'end_date',
+        'max_selections', 'candidate_mode', 'status', 'created_by', 'created_at'
+      ])
+        && data.keys().hasOnly([
+          'event_id', 'event_number', 'event_name', 'description', 'period_label',
+          'start_date', 'end_date', 'max_selections', 'candidate_mode', 'status',
+          'show_results', 'voting_rules', 'created_by', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.event_id)
+        && data.event_name is string && data.event_name.size() >= 3 && data.event_name.size() <= 200
+        && data.start_date is timestamp
+        && data.end_date is timestamp
+        && data.end_date > data.start_date
+        && data.max_selections is int && data.max_selections >= 1 && data.max_selections <= 25
+        && data.candidate_mode in ['gabung', 'pisah']
+        && data.status in ['draft', 'akan_datang', 'sedang_berlangsung', 'ditutup', 'selesai', 'dibatalkan']
+        && isValidId(data.created_by)
+        && data.created_at is timestamp
+        && (!('event_number' in data) || isValidString(data.event_number, 80))
+        && (!('description' in data) || isValidString(data.description, 1500))
+        && (!('period_label' in data) || isValidString(data.period_label, 120))
+        && (!('show_results' in data) || data.show_results is bool)
+        && (!('voting_rules' in data) || isValidString(data.voting_rules, 2000))
+        && (!('updated_at' in data) || data.updated_at is timestamp);
+    }
+
+    function isValidEventCandidate(data) {
+      return data.keys().hasAll(['event_id', 'candidate_id', 'added_at'])
+        && data.keys().hasOnly(['event_id', 'candidate_id', 'candidate_type', 'added_at'])
+        && isValidId(data.event_id)
+        && isValidId(data.candidate_id)
+        && data.added_at is timestamp
+        && (!('candidate_type' in data) || data.candidate_type in ['dosen', 'guru_pamong']);
+    }
+
+    function isValidEventVoter(data) {
+      return data.keys().hasAll(['event_id', 'voter_uid', 'eligibility_status', 'participation_status'])
+        && data.keys().hasOnly(['event_id', 'voter_uid', 'eligibility_status', 'participation_status'])
+        && isValidId(data.event_id)
+        && isValidId(data.voter_uid)
+        && data.eligibility_status in ['eligible', 'ineligible']
+        && data.participation_status in ['belum', 'sudah'];
+    }
+
+    function isValidParticipation(data) {
+      return data.keys().hasAll(['participation_id', 'event_id', 'voter_uid', 'status', 'submitted_at', 'receipt_id'])
+        && data.keys().hasOnly(['participation_id', 'event_id', 'voter_uid', 'status', 'submitted_at', 'receipt_id'])
+        && isValidId(data.participation_id)
+        && isValidId(data.event_id)
+        && isValidId(data.voter_uid)
+        && data.status == 'submitted'
+        && data.submitted_at is timestamp
+        && data.receipt_id is string && data.receipt_id.size() >= 4 && data.receipt_id.size() <= 80;
+    }
+
+    function isValidBallot(data) {
+      return data.keys().hasAll(['ballot_id', 'event_id', 'selected_candidate_ids', 'submitted_at'])
+        && data.keys().hasOnly(['ballot_id', 'event_id', 'selected_candidate_ids', 'submitted_at'])
+        && isValidId(data.ballot_id)
+        && isValidId(data.event_id)
+        && data.selected_candidate_ids is list
+        && data.selected_candidate_ids.size() >= 1
+        && data.selected_candidate_ids.size() <= 25
+        && data.submitted_at is timestamp;
+    }
+
+    function isValidEventTally(data) {
+      return data.keys().hasAll(['event_id', 'total_ballots', 'total_selections', 'candidate_counts', 'is_published'])
+        && data.keys().hasOnly(['event_id', 'total_ballots', 'total_selections', 'candidate_counts', 'is_published', 'published_at', 'published_by'])
+        && isValidId(data.event_id)
+        && data.total_ballots is int && data.total_ballots >= 0
+        && data.total_selections is int && data.total_selections >= 0
+        && data.candidate_counts is map
+        && data.is_published is bool
+        && (!('published_at' in data) || data.published_at is timestamp)
+        && (!('published_by' in data) || isValidString(data.published_by, 128));
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['log_id', 'actor_uid', 'action', 'target_type', 'target_id', 'timestamp', 'description'])
+        && data.keys().hasOnly(['log_id', 'actor_uid', 'actor_name', 'action', 'target_type', 'target_id', 'timestamp', 'description'])
+        && isValidId(data.log_id)
+        && isValidId(data.actor_uid)
+        && (!('actor_name' in data) || isValidString(data.actor_name, 160))
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.target_type is string && data.target_type.size() >= 2 && data.target_type.size() <= 80
+        && data.target_id is string && data.target_id.size() >= 1 && data.target_id.size() <= 128
+        && data.timestamp is timestamp
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 600;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['announcement_id', 'title', 'content', 'created_at', 'is_active'])
+        && data.keys().hasOnly(['announcement_id', 'title', 'content', 'created_at', 'is_active'])
+        && isValidId(data.announcement_id)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 200
+        && data.content is string && data.content.size() >= 3 && data.content.size() <= 3000
+        && data.created_at is timestamp
+        && data.is_active is bool;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['notification_id', 'target_uid', 'title', 'message', 'type', 'is_read', 'created_at'])
+        && data.keys().hasOnly(['notification_id', 'target_uid', 'title', 'message', 'type', 'event_id', 'is_read', 'created_at'])
+        && isValidId(data.notification_id)
+        && isValidString(data.target_uid, 128)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.message is string && data.message.size() >= 2 && data.message.size() <= 600
+        && data.type in ['info', 'event', 'reminder', 'verification']
+        && (!('event_id' in data) || isValidString(data.event_id, 128))
+        && data.is_read is bool
+        && data.created_at is timestamp;
+    }
+
+    function isValidSystemSettings(data) {
+      return data.keys().hasAll([
+        'app_name', 'institution_name', 'registration_mode',
+        'registration_open', 'default_max_selections', 'require_integrity_statement'
+      ])
+        && data.keys().hasOnly([
+          'app_name', 'full_name', 'slogan', 'institution_name',
+          'contact_email', 'contact_phone', 'contact_address',
+          'registration_mode', 'registration_open',
+          'default_max_selections', 'require_integrity_statement',
+          'report_footer_note', 'updated_at', 'updated_by'
+        ])
+        && data.app_name is string && data.app_name.size() >= 2 && data.app_name.size() <= 120
+        && data.institution_name is string && data.institution_name.size() >= 2 && data.institution_name.size() <= 150
+        && data.registration_mode in ['terbuka', 'undangan', 'kombinasi']
+        && data.registration_open is bool
+        && data.default_max_selections is int && data.default_max_selections >= 1 && data.default_max_selections <= 25
+        && data.require_integrity_statement is bool
+        && (!('full_name' in data) || isValidString(data.full_name, 200))
+        && (!('slogan' in data) || isValidString(data.slogan, 200))
+        && (!('contact_email' in data) || isValidString(data.contact_email, 160))
+        && (!('contact_phone' in data) || isValidString(data.contact_phone, 80))
+        && (!('contact_address' in data) || isValidString(data.contact_address, 300))
+        && (!('report_footer_note' in data) || isValidString(data.report_footer_note, 600))
+        && (!('updated_at' in data) || data.updated_at is timestamp)
+        && (!('updated_by' in data) || isValidString(data.updated_by, 128));
+    }
+
+    // 3. Collection Rules
+
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isAdminOrPimpinan();
+      allow list: if isAdminOrPimpinan();
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidUser(incoming())
+        && incoming().uid == uid
+        && incoming().created_at == request.time
+        && canCreateUserDoc(uid, incoming());
+
+      allow update: if isVerifiedUser()
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().created_at == existing().created_at
+        && (
+          isSuperAdmin() ||
+          (
+            isAdmin()
+            && existing().role in ['calon_penguji', 'pemilih']
+            && incoming().role in ['calon_penguji', 'pemilih']
+          ) ||
+          (
+            isOwner(uid)
+            && incoming().role == existing().role
+            && incoming().is_active == existing().is_active
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'photo_url', 'faculty', 'study_program', 'position', 'employee_id', 'institution'])
+          )
+        );
+
+      allow delete: if isSuperAdmin() && !isOwner(uid);
+    }
+
+    match /candidates/{candidateId} {
+      allow get: if isAdminOrPimpinan()
+        || existing().eligibility_status == 'memenuhi_syarat'
+        || (isVerifiedUser() && 'applicant_uid' in existing() && existing().applicant_uid == request.auth.uid)
+        || (isVerifiedUser() && 'registration_source' in existing() && existing().registration_source == 'undangan' && 'email' in existing() && existing().email is string && existing().email.lower() == authEmailLower());
+
+      allow list: if isAdminOrPimpinan()
+        || (isVerifiedUser() && (
+          resource.data.eligibility_status == 'memenuhi_syarat' ||
+          resource.data.applicant_uid == request.auth.uid
+        ));
+
+      allow create: if isVerifiedUser()
+        && isValidId(candidateId)
+        && isValidCandidate(incoming())
+        && incoming().candidate_id == candidateId
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && canCreateCandidate(incoming());
+
+      allow update: if isVerifiedUser()
+        && isValidCandidate(incoming())
+        && incoming().candidate_id == existing().candidate_id
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && canUpdateCandidate(incoming(), existing());
+
+      allow delete: if isSuperAdmin();
+    }
+
+    match /candidate_documents/{documentId} {
+      allow get: if isAdmin()
+        || (isVerifiedUser() && 'applicant_uid' in existing() && existing().applicant_uid == request.auth.uid);
+
+      allow list: if isAdmin()
+        || (isVerifiedUser() && resource.data.applicant_uid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(documentId)
+        && isValidCandidateDocument(incoming())
+        && incoming().document_id == documentId
+        && incoming().created_at == request.time
+        && exists(/databases/$(database)/documents/candidates/$(incoming().candidate_id))
+        && (
+          isAdmin() ||
+          (
+            isActiveUser()
+            && incoming().applicant_uid == request.auth.uid
+            && incoming().verification_status == 'menunggu'
+            && get(/databases/$(database)/documents/candidates/$(incoming().candidate_id)).data.applicant_uid == request.auth.uid
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidCandidateDocument(incoming())
+        && incoming().document_id == existing().document_id
+        && incoming().candidate_id == existing().candidate_id
+        && incoming().created_at == existing().created_at
+        && (
+          isAdmin() ||
+          (
+            isActiveUser()
+            && existing().applicant_uid == request.auth.uid
+            && incoming().verification_status == 'menunggu'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['file_name', 'file_url', 'verification_status'])
+          )
+        );
+
+      allow delete: if isAdmin()
+        || (isActiveUser() && 'applicant_uid' in existing() && existing().applicant_uid == request.auth.uid && existing().verification_status in ['menunggu', 'perlu_perbaikan', 'ditolak']);
+    }
+
+    match /candidate_invitations/{invitationId} {
+      allow get: if isAdminOrPimpinan()
+        || (isVerifiedUser() && (
+          existing().invited_email.lower() == authEmailLower() ||
+          ('claimed_by_uid' in existing() && existing().claimed_by_uid == request.auth.uid)
+        ));
+
+      allow list: if isAdminOrPimpinan()
+        || (isVerifiedUser() && (
+          resource.data.invited_email == authEmailLower() ||
+          resource.data.claimed_by_uid == request.auth.uid
+        ));
+
+      allow create: if isAdmin()
+        && isValidId(invitationId)
+        && isValidInvitation(incoming())
+        && incoming().invitation_id == invitationId
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidInvitation(incoming())
+        && incoming().invitation_id == existing().invitation_id
+        && incoming().invitation_code == existing().invitation_code
+        && incoming().invited_email == existing().invited_email
+        && incoming().invited_by == existing().invited_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && canUpdateInvitation(incoming(), existing());
+
+      allow delete: if isSuperAdmin();
+    }
+
+    match /voting_events/{eventId} {
+      allow get, list: if isAdminOrPimpinan()
+        || (isActiveUser() && resource.data.status != 'draft');
+
+      allow create: if isAdmin()
+        && isValidId(eventId)
+        && isValidVotingEvent(incoming())
+        && incoming().event_id == eventId
+        && incoming().created_by == request.auth.uid
+        && incoming().created_at == request.time;
+
+      allow update: if isAdmin()
+        && isValidVotingEvent(incoming())
+        && incoming().event_id == existing().event_id
+        && incoming().created_by == existing().created_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time;
+
+      allow delete: if isSuperAdmin();
+    }
+
+    match /event_candidates/{linkId} {
+      allow get, list: if isActiveUser();
+      allow create: if isAdmin()
+        && isValidId(linkId)
+        && isValidEventCandidate(incoming())
+        && incoming().added_at == request.time
+        && exists(/databases/$(database)/documents/voting_events/$(incoming().event_id))
+        && exists(/databases/$(database)/documents/candidates/$(incoming().candidate_id))
+        && get(/databases/$(database)/documents/candidates/$(incoming().candidate_id)).data.eligibility_status == 'memenuhi_syarat';
+      allow update: if isAdmin() && isValidEventCandidate(incoming());
+      allow delete: if isAdmin();
+    }
+
+    match /event_voters/{linkId} {
+      allow get, list: if isAdminOrPimpinan()
+        || (isActiveUser() && resource.data.voter_uid == request.auth.uid);
+
+      allow create: if isAdmin()
+        && isValidId(linkId)
+        && isValidEventVoter(incoming())
+        && linkId == (incoming().event_id + '_' + incoming().voter_uid)
+        && exists(/databases/$(database)/documents/voting_events/$(incoming().event_id));
+
+      allow update: if isValidEventVoter(incoming()) && (
+        isAdmin() ||
+        (
+          isActiveUser()
+          && existing().voter_uid == request.auth.uid
+          && existing().eligibility_status == 'eligible'
+          && existing().participation_status == 'belum'
+          && incoming().participation_status == 'sudah'
+          && incoming().event_id == existing().event_id
+          && incoming().voter_uid == existing().voter_uid
+          && incoming().eligibility_status == existing().eligibility_status
+          && incoming().diff(existing()).affectedKeys().hasOnly(['participation_status'])
+          && existsAfter(/databases/$(database)/documents/voter_participation/$(existing().event_id + '_' + request.auth.uid))
+        )
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    match /voter_participation/{participationId} {
+      allow get, list: if isAdminOrPimpinan()
+        || (isActiveUser() && resource.data.voter_uid == request.auth.uid);
+
+      allow create: if isActiveUser()
+        && isValidId(participationId)
+        && isValidParticipation(incoming())
+        && incoming().voter_uid == request.auth.uid
+        && incoming().participation_id == (incoming().event_id + '_' + request.auth.uid)
+        && participationId == incoming().participation_id
+        && incoming().submitted_at == request.time
+        && !exists(/databases/$(database)/documents/voter_participation/$(participationId))
+        && exists(/databases/$(database)/documents/event_voters/$(participationId))
+        && get(/databases/$(database)/documents/event_voters/$(participationId)).data.eligibility_status == 'eligible'
+        && get(/databases/$(database)/documents/event_voters/$(participationId)).data.participation_status == 'belum'
+        && get(/databases/$(database)/documents/voting_events/$(incoming().event_id)).data.status == 'sedang_berlangsung';
+
+      allow update, delete: if false;
+    }
+
+    match /ballots/{ballotId} {
+      allow get, list: if isSuperAdmin() || isPimpinan();
+
+      allow create: if isActiveUser()
+        && isValidId(ballotId)
+        && isValidBallot(incoming())
+        && incoming().ballot_id == ballotId
+        && incoming().submitted_at == request.time
+        && exists(/databases/$(database)/documents/voting_events/$(incoming().event_id))
+        && get(/databases/$(database)/documents/voting_events/$(incoming().event_id)).data.status == 'sedang_berlangsung'
+        && incoming().selected_candidate_ids.size() <= get(/databases/$(database)/documents/voting_events/$(incoming().event_id)).data.max_selections
+        && !exists(/databases/$(database)/documents/voter_participation/$(incoming().event_id + '_' + request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/voter_participation/$(incoming().event_id + '_' + request.auth.uid));
+
+      allow update, delete: if false;
+    }
+
+    match /event_tallies/{eventId} {
+      allow get, list: if isAdminOrPimpinan()
+        || (isActiveUser() && resource.data.is_published == true);
+
+      allow create, update: if (isSuperAdmin() || isPimpinan())
+        && isValidId(eventId)
+        && isValidEventTally(incoming())
+        && incoming().event_id == eventId;
+
+      allow delete: if isSuperAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow get, list: if isSuperAdmin() || isPimpinan();
+
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().log_id == logId
+        && incoming().actor_uid == request.auth.uid
+        && incoming().timestamp == request.time;
+
+      allow update, delete: if false;
+    }
+
+    match /announcements/{announcementId} {
+      allow get, list: if isAdmin() || (isActiveUser() && resource.data.is_active == true);
+
+      allow create: if isAdmin()
+        && isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().announcement_id == announcementId
+        && incoming().created_at == request.time;
+
+      allow update: if isAdmin()
+        && isValidAnnouncement(incoming())
+        && incoming().announcement_id == existing().announcement_id
+        && incoming().created_at == existing().created_at;
+
+      allow delete: if isSuperAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get, list: if isAdmin()
+        || (isActiveUser() && (resource.data.target_uid == 'all' || resource.data.target_uid == request.auth.uid));
+
+      allow create: if isAdmin()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().notification_id == notificationId
+        && incoming().created_at == request.time;
+
+      allow update: if isValidNotification(incoming())
+        && incoming().notification_id == existing().notification_id
+        && incoming().created_at == existing().created_at
+        && (
+          isAdmin() ||
+          (
+            isActiveUser()
+            && existing().target_uid == request.auth.uid
+            && incoming().is_read == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['is_read'])
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    match /system_settings/{settingId} {
+      allow get: if settingId == 'app_config' || isAdminOrPimpinan();
+      allow list: if isAdminOrPimpinan();
+
+      allow create, update: if isSuperAdmin()
+        && isValidId(settingId)
+        && isValidSystemSettings(incoming())
+        && incoming().updated_at == request.time
+        && incoming().updated_by == request.auth.uid;
+
+      allow delete: if false;
+    }
+
+    match /test/{docId} {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+  }
+}
