@@ -33,7 +33,8 @@ export const LoginPage: React.FC = () => {
     enterDemoMode,
     pendingActivation,
     emailVerificationRequired,
-    firebaseUser,
+    authUser,
+    pendingVerificationEmail,
     currentUser,
     logout,
     settings,
@@ -55,7 +56,9 @@ export const LoginPage: React.FC = () => {
 
   const [helpOpen, setHelpOpen] = useState(false);
 
-  if (emailVerificationRequired && firebaseUser) {
+  const verificationEmail = pendingVerificationEmail || authUser?.email;
+
+  if (emailVerificationRequired && verificationEmail) {
     return (
       <div className="min-h-screen bg-[#F4F8F7] flex items-center justify-center p-4">
         <div className="w-full max-w-md rounded-2xl bg-white border border-[#E3ECE9] p-6 sm:p-8 shadow-sm text-center">
@@ -69,7 +72,7 @@ export const LoginPage: React.FC = () => {
           </h1>
           <p className="mt-2 text-sm text-[#71817E] leading-relaxed">
             Tautan verifikasi telah dikirim ke{' '}
-            <strong className="text-[#243331]">{firebaseUser.email}</strong>. Silakan klik tautan pada email Anda, lalu muat ulang halaman ini.
+            <strong className="text-[#243331]">{verificationEmail}</strong>. Silakan klik tautan pada email Anda, lalu muat ulang halaman ini.
           </p>
           <div className="mt-6 flex flex-col gap-2.5">
             <button

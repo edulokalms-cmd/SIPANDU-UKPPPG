@@ -27,7 +27,7 @@ import {
   prepareProfilePhotoDataUrl,
   uploadCandidateFile,
   uploadCandidateProfilePhoto,
-} from '../services/firestoreService';
+} from '../services/supabaseService';
 import {
   downloadCandidatesImportTemplateXlsx,
   parseImportedCandidatesFile,

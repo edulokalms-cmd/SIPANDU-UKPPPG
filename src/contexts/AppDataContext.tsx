@@ -1,19 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import {
-  browserLocalPersistence,
-  browserSessionPersistence,
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  setPersistence,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile,
-  type User as FirebaseUser,
-} from 'firebase/auth';
-import { collection, doc, onSnapshot, orderBy, query, Timestamp, where } from 'firebase/firestore';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_SYSTEM_SETTINGS,
   DEMO_ANNOUNCEMENTS,
@@ -29,8 +14,8 @@ import {
   DEMO_PARTICIPATIONS,
   DEMO_USERS,
 } from '../data/demoData';
-import { auth, db, googleProvider, handleFirestoreError, OperationType, testConnection } from '../services/firebase';
-import * as fsService from '../services/firestoreService';
+import * as sbService from '../services/supabaseService';
+import type { AuthUserSummary } from '../services/supabaseService';
 import type {
   ImportedCandidateRow,
   ImportedInvitationRow,
@@ -72,10 +57,6 @@ import { useToast } from './ToastContext';
 function tsToIso(val: unknown): string {
   if (!val) return new Date().toISOString();
   if (typeof val === 'string') return val;
-  if (val instanceof Timestamp) return val.toDate().toISOString();
-  if (typeof (val as { toDate?: () => Date }).toDate === 'function') {
-    return (val as { toDate: () => Date }).toDate().toISOString();
-  }
   return new Date().toISOString();
 }
 
@@ -96,7 +77,7 @@ function upsertByKey<T>(list: T[], item: T, getKey: (x: T) => string): T[] {
   return replaced ? next : [item, ...next];
 }
 
-function mapCandidateDoc(x: Record<string, unknown>): Candidate {
+function mapCandidateRow(x: Record<string, unknown>): Candidate {
   return {
     candidate_id: String(x.candidate_id || ''),
     name: String(x.name || ''),
@@ -143,7 +124,7 @@ function mapCandidateDoc(x: Record<string, unknown>): Candidate {
   };
 }
 
-function mapInvitationDoc(x: Record<string, unknown>): CandidateInvitation {
+function mapInvitationRow(x: Record<string, unknown>): CandidateInvitation {
   return {
     invitation_id: String(x.invitation_id || ''),
     invitation_code: String(x.invitation_code || ''),
@@ -166,7 +147,6 @@ function mapInvitationDoc(x: Record<string, unknown>): CandidateInvitation {
   };
 }
 
-const BOOTSTRAPPED_ADMIN_EMAIL = 'edulokalms@gmail.com';
 const LIVE_SETTINGS_CACHE_KEY = 'sipandu_ukin_live_settings_v1';
 
 function readCachedLiveSettings(): SystemSettings {
@@ -177,7 +157,7 @@ function readCachedLiveSettings(): SystemSettings {
     const parsed = JSON.parse(raw) as Partial<SystemSettings>;
     return {
       ...DEFAULT_SYSTEM_SETTINGS,
-      ...fsService.normalizeOfficialBranding(parsed),
+      ...sbService.normalizeOfficialBranding(parsed),
     };
   } catch {
     return DEFAULT_SYSTEM_SETTINGS;
@@ -196,8 +176,9 @@ function writeCachedLiveSettings(next: SystemSettings): void {
 interface AppDataContextValue {
   authReady: boolean;
   isDemoMode: boolean;
-  isFirebaseConnected: boolean;
-  firebaseUser: FirebaseUser | null;
+  isBackendConnected: boolean;
+  authUser: AuthUserSummary | null;
+  pendingVerificationEmail: string | null;
   currentUser: UserProfile | null;
   pendingActivation: boolean;
   emailVerificationRequired: boolean;
@@ -244,7 +225,7 @@ interface AppDataContextValue {
   ) => Promise<void>;
   uploadMyProfilePhoto: (
     file: File,
-    onProgress?: (info: fsService.UploadProgressInfo) => void
+    onProgress?: (info: sbService.UploadProgressInfo) => void
   ) => Promise<string>;
   importVotersBatch: (rows: ImportedUserRow[]) => Promise<number>;
   importCandidatesBatch: (rows: ImportedCandidateRow[]) => Promise<number>;
@@ -256,7 +237,7 @@ interface AppDataContextValue {
     candidateId: string,
     docType: string,
     file: File,
-    onProgress?: (info: fsService.UploadProgressInfo) => void
+    onProgress?: (info: sbService.UploadProgressInfo) => void
   ) => Promise<void>;
   deleteApplicantDocument: (documentId: string) => Promise<void>;
   createInvitation: (
@@ -298,8 +279,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [authReady, setAuthReady] = useState(false);
   const [isDemoMode, setIsDemoMode] = useState(() => Boolean(initialDemoSession?.active));
   const [demoHydrated, setDemoHydrated] = useState(false);
-  const [isFirebaseConnected, setIsFirebaseConnected] = useState(true);
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [isBackendConnected, setIsBackendConnected] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthUserSummary | null>(null);
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [pendingActivation, setPendingActivation] = useState(false);
   const [emailVerificationRequired, setEmailVerificationRequired] = useState(false);
@@ -320,6 +302,143 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [settings, setSettings] = useState<SystemSettings>(() =>
     initialDemoSession?.active ? DEFAULT_SYSTEM_SETTINGS : readCachedLiveSettings()
+  );
+
+  const isDemoModeRef = useRef(isDemoMode);
+  useEffect(() => {
+    isDemoModeRef.current = isDemoMode;
+  }, [isDemoMode]);
+
+  const applyBootstrapPayload = useCallback((boot: sbService.BootstrapResponsePayload) => {
+    if (boot.settings) {
+      const nextSettings: SystemSettings = {
+        ...DEFAULT_SYSTEM_SETTINGS,
+        ...boot.settings,
+      };
+      setSettings(nextSettings);
+      writeCachedLiveSettings(nextSettings);
+    }
+
+    setPendingActivation(Boolean(boot.pendingActivation));
+    setEmailVerificationRequired(Boolean(boot.emailVerificationRequired));
+    setCurrentUser(boot.profile);
+
+    if (!boot.profile || boot.pendingActivation || boot.emailVerificationRequired) {
+      setUsers([]);
+      setCandidates([]);
+      setDocuments([]);
+      setInvitations([]);
+      setEvents([]);
+      setEventCandidates([]);
+      setEventVoters([]);
+      setParticipations([]);
+      setBallots([]);
+      setTallies([]);
+      setAuditLogs([]);
+      setAnnouncements([]);
+      setNotifications([]);
+      return;
+    }
+
+    setUsers(
+      (boot.users || []).map((u) => ({
+        ...u,
+        institution: u.institution || 'Universitas Hamzanwadi',
+        created_at: tsToIso(u.created_at),
+      }))
+    );
+    setCandidates(
+      (boot.candidates || []).map((c) => mapCandidateRow(c as unknown as Record<string, unknown>))
+    );
+    setDocuments(
+      (boot.documents || []).map((d) => ({
+        ...d,
+        verified_at: d.verified_at ? tsToIso(d.verified_at) : undefined,
+        created_at: tsToIso(d.created_at),
+      }))
+    );
+    setInvitations(
+      (boot.invitations || []).map((inv) => mapInvitationRow(inv as unknown as Record<string, unknown>))
+    );
+    setEvents(
+      (boot.events || []).map((e) => ({
+        ...e,
+        start_date: tsToIso(e.start_date),
+        end_date: tsToIso(e.end_date),
+        max_selections: Number(e.max_selections) || 1,
+        created_at: tsToIso(e.created_at),
+        updated_at: e.updated_at ? tsToIso(e.updated_at) : undefined,
+      }))
+    );
+    setEventCandidates(
+      (boot.eventCandidates || []).map((ec) => ({
+        ...ec,
+        added_at: tsToIso(ec.added_at),
+      }))
+    );
+    setEventVoters(boot.eventVoters || []);
+    setParticipations(
+      (boot.participations || []).map((p) => ({
+        ...p,
+        submitted_at: tsToIso(p.submitted_at),
+      }))
+    );
+    setBallots(
+      (boot.ballots || []).map((b) => ({
+        ...b,
+        submitted_at: tsToIso(b.submitted_at),
+      }))
+    );
+    setTallies(
+      (boot.tallies || []).map((t) => ({
+        ...t,
+        total_ballots: Number(t.total_ballots) || 0,
+        total_selections: Number(t.total_selections) || 0,
+        published_at: t.published_at ? tsToIso(t.published_at) : undefined,
+      }))
+    );
+    setAuditLogs(
+      (boot.auditLogs || []).map((l) => ({
+        ...l,
+        timestamp: tsToIso(l.timestamp),
+      }))
+    );
+    setAnnouncements(
+      (boot.announcements || []).map((a) => ({
+        ...a,
+        created_at: tsToIso(a.created_at),
+      }))
+    );
+    setNotifications(
+      (boot.notifications || []).map((n) => ({
+        ...n,
+        created_at: tsToIso(n.created_at),
+      }))
+    );
+  }, []);
+
+  const bootstrapLiveData = useCallback(
+    async (silent = false) => {
+      if (isDemoModeRef.current || !sbService.getAccessToken()) return;
+      if (!silent) setDataLoading(true);
+      try {
+        const boot = await sbService.fetchBootstrapData();
+        applyBootstrapPayload(boot);
+        setIsBackendConnected(true);
+      } catch (err) {
+        if (!silent) {
+          console.error('Gagal memuat data aplikasi dari Supabase:', err);
+          showToast(
+            'Gagal memuat data dari Supabase',
+            'error',
+            err instanceof Error ? err.message : 'Periksa koneksi atau tabel schema.sql Supabase Anda.'
+          );
+        }
+      } finally {
+        if (!silent) setDataLoading(false);
+      }
+    },
+    [applyBootstrapPayload, showToast]
   );
 
   const buildDefaultDemoSnapshot = useCallback((): DemoSnapshot => {
@@ -365,7 +484,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     (snapshot: DemoSnapshot, role: UserRole, preferredUid?: string) => {
       const normalizedSettings: SystemSettings = {
         ...DEFAULT_SYSTEM_SETTINGS,
-        ...fsService.normalizeOfficialBranding(snapshot.settings || {}),
+        ...sbService.normalizeOfficialBranding(snapshot.settings || {}),
       };
       const poolUsers = snapshot.users?.length ? snapshot.users : DEMO_USERS;
       const matched =
@@ -391,6 +510,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setCurrentUser(matched);
       setPendingActivation(false);
       setEmailVerificationRequired(false);
+      setPendingVerificationEmail(null);
       setIsDemoMode(true);
       setDemoHydrated(true);
       setAuthReady(true);
@@ -404,10 +524,12 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     []
   );
 
+  // Initial mount: restore Demo Mode OR refresh Live Supabase session from HttpOnly cookie
   useEffect(() => {
     let active = true;
-    testConnection().then((ok) => {
-      if (active) setIsFirebaseConnected(ok);
+
+    sbService.fetchHealthStatus().then((h) => {
+      if (active) setIsBackendConnected(h.ok);
     });
 
     if (initialDemoSession?.active) {
@@ -417,21 +539,80 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         applyDemoSnapshot(snapshot, initialDemoSession.role, initialDemoSession.uid);
       });
     } else {
-      fsService.fetchAppConfig().then((cfg) => {
-        if (active && cfg && !readDemoSessionMeta()?.active) {
-          setSettings((prev) => {
-            const next = { ...prev, ...cfg };
-            writeCachedLiveSettings(next);
-            return next;
-          });
+      (async () => {
+        try {
+          const cfgRes = await sbService.fetchAppConfig();
+          if (active && cfgRes.settings && !readDemoSessionMeta()?.active) {
+            setSettings((prev) => {
+              const next = { ...prev, ...cfgRes.settings };
+              writeCachedLiveSettings(next);
+              return next;
+            });
+          }
+
+          const refreshed = await sbService.refreshSession();
+          if (!active || readDemoSessionMeta()?.active) return;
+
+          if (refreshed.accessToken && refreshed.authUser) {
+            setAuthUser(refreshed.authUser);
+            setPendingVerificationEmail(null);
+            setEmailVerificationRequired(Boolean(refreshed.emailVerificationRequired));
+            setPendingActivation(Boolean(refreshed.pendingActivation));
+            setCurrentUser(refreshed.profile);
+            if (!refreshed.pendingActivation && !refreshed.emailVerificationRequired) {
+              await bootstrapLiveData();
+            }
+          }
+        } finally {
+          if (active) setAuthReady(true);
         }
-      });
+      })();
     }
 
     return () => {
       active = false;
     };
-  }, [initialDemoSession, applyDemoSnapshot, buildDefaultDemoSnapshot]);
+  }, [initialDemoSession, applyDemoSnapshot, buildDefaultDemoSnapshot, bootstrapLiveData]);
+
+  // Background polling & focus sync for Live Supabase Mode
+  useEffect(() => {
+    if (
+      isDemoMode ||
+      !authUser ||
+      !currentUser ||
+      pendingActivation ||
+      emailVerificationRequired
+    ) {
+      return;
+    }
+
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void bootstrapLiveData(true);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void bootstrapLiveData(true);
+      }
+    }, 30000);
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+      window.clearInterval(timer);
+    };
+  }, [
+    isDemoMode,
+    authUser?.uid,
+    currentUser?.uid,
+    pendingActivation,
+    emailVerificationRequired,
+    bootstrapLiveData,
+  ]);
 
   // Persist all Demo Mode state changes automatically across page reloads & app updates
   useEffect(() => {
@@ -478,667 +659,156 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     settings,
   ]);
 
-  // Auth listener for Live Firebase Mode
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (isDemoMode) return;
-      setFirebaseUser(fbUser);
-      if (!fbUser) {
-        setCurrentUser(null);
-        setPendingActivation(false);
-        setEmailVerificationRequired(false);
-        setAuthReady(true);
-        return;
-      }
-
-      if (!fbUser.emailVerified && fbUser.email?.toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL) {
-        setEmailVerificationRequired(true);
-        setPendingActivation(false);
-        setCurrentUser(null);
-        setAuthReady(true);
-        setDataLoading(false);
-        return;
-      }
-      setEmailVerificationRequired(false);
-
-      setDataLoading(true);
-      try {
-        const appCfg = await fsService.fetchAppConfig();
-        if (appCfg) {
-          setSettings((prev) => ({ ...prev, ...appCfg }));
-        }
-
-        let profile = await fsService.fetchUserProfile(fbUser.uid);
-        const isBootstrap =
-          fbUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL && fbUser.emailVerified;
-
-        if (!profile) {
-          const registrationOpen = appCfg?.registration_open ?? true;
-          if (!isBootstrap && !registrationOpen) {
-            setCurrentUser({
-              uid: fbUser.uid,
-              name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Calon Penguji',
-              email: fbUser.email || '',
-              employee_id: '',
-              institution: 'Universitas Hamzanwadi',
-              faculty: 'Fakultas Ilmu Pendidikan',
-              study_program: 'Pendidikan Profesi Guru (PPG)',
-              position: 'Calon Penguji',
-              phone: '',
-              photo_url: fbUser.photoURL || '',
-              role: 'calon_penguji',
-              is_active: false,
-              created_at: new Date().toISOString(),
-            });
-            setPendingActivation(true);
-            setAuthReady(true);
-            setDataLoading(false);
-            return;
-          }
-
-          const initialProfile: Omit<UserProfile, 'created_at'> = {
-            uid: fbUser.uid,
-            name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Calon Penguji Baru',
-            email: fbUser.email || '',
-            employee_id: '',
-            institution: 'Universitas Hamzanwadi',
-            faculty: 'Fakultas Ilmu Pendidikan',
-            study_program: 'Pendidikan Profesi Guru (PPG)',
-            position: isBootstrap ? 'Super Admin LPTK PPG' : 'Dosen / Guru Pamong',
-            phone: '',
-            photo_url: fbUser.photoURL || '',
-            role: isBootstrap ? 'super_admin' : 'calon_penguji',
-            is_active: true,
-          };
-          await fsService.upsertUserProfile(initialProfile, true);
-          profile = {
-            ...initialProfile,
-            created_at: new Date().toISOString(),
-          };
-        }
-
-        if (!profile.is_active && !isBootstrap) {
-          setCurrentUser(profile);
-          setPendingActivation(true);
-          setAuthReady(true);
-          setDataLoading(false);
-          return;
-        }
-
-        setCurrentUser(profile);
-        setPendingActivation(false);
-        setAuthReady(true);
-      } catch (err) {
-        console.error('Gagal memuat profil pengguna Firebase:', err);
-        showToast(
-          'Gagal menyiapkan profil akun',
-          'error',
-          err instanceof Error ? err.message : 'Periksa koneksi atau hak akses akun Anda.'
-        );
-        setAuthReady(true);
-      } finally {
-        setDataLoading(false);
-      }
-    });
-    return () => unsub();
-  }, [isDemoMode]);
-
-  // Realtime Firestore listeners when authenticated and active in Live Mode
-  useEffect(() => {
-    if (isDemoMode || !firebaseUser || !currentUser || pendingActivation || emailVerificationRequired) {
-      return;
-    }
-    setDataLoading(true);
-
-    const unsubscribers: (() => void)[] = [];
-    const role = currentUser.role;
-    const isAdmin = role === 'super_admin' || role === 'admin';
-    const isAdminOrPimpinan = isAdmin || role === 'pimpinan';
-
-    // System Settings
-    unsubscribers.push(
-      onSnapshot(
-        doc(db, 'system_settings', 'app_config'),
-        (snap) => {
-          if (snap.exists()) {
-            const normalized = fsService.normalizeOfficialBranding(
-              snap.data() as Partial<SystemSettings>
-            );
-            const next = { ...DEFAULT_SYSTEM_SETTINGS, ...normalized };
-            setSettings(next);
-            writeCachedLiveSettings(next);
-          }
-        },
-        (err) => handleFirestoreError(err, OperationType.GET, 'system_settings/app_config')
-      )
-    );
-
-    // Realtime self profile listener so Profile changes reflect immediately everywhere
-    unsubscribers.push(
-      onSnapshot(
-        doc(db, 'users', currentUser.uid),
-        (snap) => {
-          if (snap.exists()) {
-            const x = snap.data();
-            const liveProfile: UserProfile = {
-              uid: x.uid,
-              name: x.name,
-              email: x.email,
-              employee_id: x.employee_id || '',
-              institution: x.institution || 'Universitas Hamzanwadi',
-              faculty: x.faculty || '',
-              study_program: x.study_program || '',
-              position: x.position || '',
-              phone: x.phone || '',
-              photo_url: x.photo_url || '',
-              role: x.role,
-              is_active: Boolean(x.is_active),
-              created_at: tsToIso(x.created_at),
-            };
-            setCurrentUser(liveProfile);
-            if (!isAdminOrPimpinan) {
-              setUsers([liveProfile]);
-            }
-          }
-        },
-        (err) => handleFirestoreError(err, OperationType.GET, `users/${currentUser.uid}`)
-      )
-    );
-
-    // Users list
-    if (isAdminOrPimpinan) {
-      unsubscribers.push(
-        onSnapshot(
-          collection(db, 'users'),
-          (snap) => {
-            setUsers(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  uid: x.uid,
-                  name: x.name,
-                  email: x.email,
-                  employee_id: x.employee_id || '',
-                  institution: x.institution || 'Universitas Hamzanwadi',
-                  faculty: x.faculty || '',
-                  study_program: x.study_program || '',
-                  position: x.position || '',
-                  phone: x.phone || '',
-                  photo_url: x.photo_url || '',
-                  role: x.role,
-                  is_active: Boolean(x.is_active),
-                  created_at: tsToIso(x.created_at),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'users')
-        )
-      );
-    } else {
-      setUsers([currentUser]);
-    }
-
-    // Candidates (Admin/Pimpinan see all; Calon Penguji & Pemilih see eligible + own registration + invited doc)
-    const invitedCandidateUnsubs = new Map<string, () => void>();
-    if (isAdminOrPimpinan) {
-      unsubscribers.push(
-        onSnapshot(
-          collection(db, 'candidates'),
-          (snap) => {
-            setCandidates(snap.docs.map((d) => mapCandidateDoc(d.data() as Record<string, unknown>)));
-            setDataLoading(false);
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'candidates')
-        )
-      );
-    } else {
-      const eligibleMap = new Map<string, Candidate>();
-      const ownMap = new Map<string, Candidate>();
-      const invitedDocMap = new Map<string, Candidate>();
-
-      const syncMergedCandidates = () => {
-        const merged = new Map<string, Candidate>();
-        eligibleMap.forEach((v, k) => merged.set(k, v));
-        invitedDocMap.forEach((v, k) => merged.set(k, v));
-        ownMap.forEach((v, k) => merged.set(k, v));
-        setCandidates(Array.from(merged.values()));
-        setDataLoading(false);
-      };
-
-      unsubscribers.push(
-        onSnapshot(
-          query(collection(db, 'candidates'), where('eligibility_status', '==', 'memenuhi_syarat')),
-          (snap) => {
-            eligibleMap.clear();
-            snap.docs.forEach((d) => {
-              const c = mapCandidateDoc(d.data() as Record<string, unknown>);
-              eligibleMap.set(c.candidate_id, c);
-            });
-            syncMergedCandidates();
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'candidates')
-        )
-      );
-
-      unsubscribers.push(
-        onSnapshot(
-          query(collection(db, 'candidates'), where('applicant_uid', '==', currentUser.uid)),
-          (snap) => {
-            ownMap.clear();
-            snap.docs.forEach((d) => {
-              const c = mapCandidateDoc(d.data() as Record<string, unknown>);
-              ownMap.set(c.candidate_id, c);
-            });
-            syncMergedCandidates();
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'candidates')
-        )
-      );
-
-      // Watch invitations linked to this user's email or uid
-      const emailInvMap = new Map<string, CandidateInvitation>();
-      const uidInvMap = new Map<string, CandidateInvitation>();
-
-      const syncInvitationsAndLinkedCands = () => {
-        const mergedInv = new Map<string, CandidateInvitation>();
-        emailInvMap.forEach((v, k) => mergedInv.set(k, v));
-        uidInvMap.forEach((v, k) => mergedInv.set(k, v));
-        const list = Array.from(mergedInv.values());
-        setInvitations(list);
-
-        const neededIds = new Set(list.map((i) => i.candidate_id).filter(Boolean) as string[]);
-        invitedCandidateUnsubs.forEach((unsubFn, cid) => {
-          if (!neededIds.has(cid)) {
-            unsubFn();
-            invitedCandidateUnsubs.delete(cid);
-            invitedDocMap.delete(cid);
-          }
-        });
-        neededIds.forEach((cid) => {
-          if (!invitedCandidateUnsubs.has(cid)) {
-            const uFn = onSnapshot(
-              doc(db, 'candidates', cid),
-              (snap) => {
-                if (snap.exists()) {
-                  invitedDocMap.set(cid, mapCandidateDoc(snap.data() as Record<string, unknown>));
-                } else {
-                  invitedDocMap.delete(cid);
-                }
-                syncMergedCandidates();
-              },
-              () => {
-                // Ignore if candidate doc is inaccessible
-              }
-            );
-            invitedCandidateUnsubs.set(cid, uFn);
-          }
-        });
-        syncMergedCandidates();
-      };
-
-      if (firebaseUser.email) {
-        unsubscribers.push(
-          onSnapshot(
-            query(
-              collection(db, 'candidate_invitations'),
-              where('invited_email', '==', firebaseUser.email.toLowerCase())
-            ),
-            (snap) => {
-              emailInvMap.clear();
-              snap.docs.forEach((d) => {
-                const inv = mapInvitationDoc(d.data() as Record<string, unknown>);
-                emailInvMap.set(inv.invitation_id, inv);
-              });
-              syncInvitationsAndLinkedCands();
-            },
-            (err) => handleFirestoreError(err, OperationType.LIST, 'candidate_invitations')
-          )
-        );
-      }
-
-      unsubscribers.push(
-        onSnapshot(
-          query(collection(db, 'candidate_invitations'), where('claimed_by_uid', '==', currentUser.uid)),
-          (snap) => {
-            uidInvMap.clear();
-            snap.docs.forEach((d) => {
-              const inv = mapInvitationDoc(d.data() as Record<string, unknown>);
-              uidInvMap.set(inv.invitation_id, inv);
-            });
-            syncInvitationsAndLinkedCands();
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'candidate_invitations')
-        )
-      );
-    }
-
-    // Invitations listener for Admin & Pimpinan
-    if (isAdminOrPimpinan) {
-      unsubscribers.push(
-        onSnapshot(
-          collection(db, 'candidate_invitations'),
-          (snap) => {
-            setInvitations(
-              snap.docs.map((d) => mapInvitationDoc(d.data() as Record<string, unknown>))
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'candidate_invitations')
-        )
-      );
-    }
-
-    // Candidate Documents (Admins see all; Calon Penguji sees own uploaded documents)
-    const docsQuery = isAdmin
-      ? collection(db, 'candidate_documents')
-      : query(collection(db, 'candidate_documents'), where('applicant_uid', '==', currentUser.uid));
-    unsubscribers.push(
-      onSnapshot(
-        docsQuery,
-        (snap) => {
-          setDocuments(
-            snap.docs.map((d) => {
-              const x = d.data();
-              return {
-                document_id: x.document_id,
-                candidate_id: x.candidate_id,
-                applicant_uid: x.applicant_uid,
-                document_type: x.document_type,
-                file_name: x.file_name || '',
-                file_url: x.file_url,
-                verification_status: x.verification_status,
-                verification_notes: x.verification_notes || '',
-                verified_by: x.verified_by,
-                verified_at: x.verified_at ? tsToIso(x.verified_at) : undefined,
-                created_at: tsToIso(x.created_at),
-              };
-            })
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'candidate_documents')
-      )
-    );
-
-    // Voting Events / Gelombang Pendaftaran
-    const evtQuery = isAdminOrPimpinan
-      ? collection(db, 'voting_events')
-      : query(collection(db, 'voting_events'), where('status', '!=', 'draft'));
-    unsubscribers.push(
-      onSnapshot(
-        evtQuery,
-        (snap) => {
-          setEvents(
-            snap.docs.map((d) => {
-              const x = d.data();
-              return {
-                event_id: x.event_id,
-                event_number: x.event_number || '',
-                event_name: x.event_name,
-                description: x.description || '',
-                period_label: x.period_label || '',
-                start_date: tsToIso(x.start_date),
-                end_date: tsToIso(x.end_date),
-                max_selections: Number(x.max_selections) || 1,
-                candidate_mode: x.candidate_mode || 'pisah',
-                status: x.status,
-                show_results: Boolean(x.show_results),
-                voting_rules: x.voting_rules || '',
-                created_by: x.created_by,
-                created_at: tsToIso(x.created_at),
-                updated_at: x.updated_at ? tsToIso(x.updated_at) : undefined,
-              };
-            })
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'voting_events')
-      )
-    );
-
-    // Event Candidates
-    unsubscribers.push(
-      onSnapshot(
-        collection(db, 'event_candidates'),
-        (snap) => {
-          setEventCandidates(
-            snap.docs.map((d) => {
-              const x = d.data();
-              return {
-                event_id: x.event_id,
-                candidate_id: x.candidate_id,
-                candidate_type: x.candidate_type,
-                added_at: tsToIso(x.added_at),
-              };
-            })
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'event_candidates')
-      )
-    );
-
-    // Event Voters
-    const evVoterQuery = isAdminOrPimpinan
-      ? collection(db, 'event_voters')
-      : query(collection(db, 'event_voters'), where('voter_uid', '==', currentUser.uid));
-    unsubscribers.push(
-      onSnapshot(
-        evVoterQuery,
-        (snap) => {
-          setEventVoters(
-            snap.docs.map((d) => {
-              const x = d.data();
-              return {
-                event_id: x.event_id,
-                voter_uid: x.voter_uid,
-                eligibility_status: x.eligibility_status,
-                participation_status: x.participation_status,
-              };
-            })
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'event_voters')
-      )
-    );
-
-    // Voter Participation
-    const partQuery = isAdminOrPimpinan
-      ? collection(db, 'voter_participation')
-      : query(collection(db, 'voter_participation'), where('voter_uid', '==', currentUser.uid));
-    unsubscribers.push(
-      onSnapshot(
-        partQuery,
-        (snap) => {
-          setParticipations(
-            snap.docs.map((d) => {
-              const x = d.data();
-              return {
-                participation_id: x.participation_id,
-                event_id: x.event_id,
-                voter_uid: x.voter_uid,
-                status: x.status,
-                submitted_at: tsToIso(x.submitted_at),
-                receipt_id: x.receipt_id,
-              };
-            })
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'voter_participation')
-      )
-    );
-
-    // Ballots (Strictly Super Admin & Pimpinan ONLY)
-    if (role === 'super_admin' || role === 'pimpinan') {
-      unsubscribers.push(
-        onSnapshot(
-          collection(db, 'ballots'),
-          (snap) => {
-            setBallots(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  ballot_id: x.ballot_id,
-                  event_id: x.event_id,
-                  selected_candidate_ids: x.selected_candidate_ids || [],
-                  submitted_at: tsToIso(x.submitted_at),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'ballots')
-        )
-      );
-    } else {
-      setBallots([]);
-    }
-
-    // Event Tallies
-    const tallyQuery = isAdminOrPimpinan
-      ? collection(db, 'event_tallies')
-      : query(collection(db, 'event_tallies'), where('is_published', '==', true));
-    unsubscribers.push(
-      onSnapshot(
-        tallyQuery,
-        (snap) => {
-          setTallies(
-            snap.docs.map((d) => {
-              const x = d.data();
-              return {
-                event_id: x.event_id,
-                total_ballots: Number(x.total_ballots) || 0,
-                total_selections: Number(x.total_selections) || 0,
-                candidate_counts: x.candidate_counts || {},
-                is_published: Boolean(x.is_published),
-                published_at: x.published_at ? tsToIso(x.published_at) : undefined,
-                published_by: x.published_by,
-              };
-            })
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'event_tallies')
-      )
-    );
-
-    // Audit Logs (Super Admin & Pimpinan)
-    if (role === 'super_admin' || role === 'pimpinan') {
-      unsubscribers.push(
-        onSnapshot(
-          query(collection(db, 'audit_logs'), orderBy('timestamp', 'desc')),
-          (snap) => {
-            setAuditLogs(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  log_id: x.log_id,
-                  actor_uid: x.actor_uid,
-                  actor_name: x.actor_name || '',
-                  action: x.action,
-                  target_type: x.target_type,
-                  target_id: x.target_id,
-                  timestamp: tsToIso(x.timestamp),
-                  description: x.description,
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'audit_logs')
-        )
-      );
-    }
-
-    // Announcements
-    const annQuery = isAdmin
-      ? collection(db, 'announcements')
-      : query(collection(db, 'announcements'), where('is_active', '==', true));
-    unsubscribers.push(
-      onSnapshot(
-        annQuery,
-        (snap) => {
-          setAnnouncements(
-            snap.docs.map((d) => {
-              const x = d.data();
-              return {
-                announcement_id: x.announcement_id,
-                title: x.title,
-                content: x.content,
-                created_at: tsToIso(x.created_at),
-                is_active: Boolean(x.is_active),
-              };
-            })
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'announcements')
-      )
-    );
-
-    // Notifications
-    const notifQuery = isAdmin
-      ? collection(db, 'notifications')
-      : query(collection(db, 'notifications'), where('target_uid', 'in', ['all', currentUser.uid]));
-    unsubscribers.push(
-      onSnapshot(
-        notifQuery,
-        (snap) => {
-          setNotifications(
-            snap.docs.map((d) => {
-              const x = d.data();
-              return {
-                notification_id: x.notification_id,
-                target_uid: x.target_uid,
-                title: x.title,
-                message: x.message,
-                type: x.type,
-                event_id: x.event_id,
-                is_read: Boolean(x.is_read),
-                created_at: tsToIso(x.created_at),
-              };
-            })
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
-      )
-    );
-
-    return () => {
-      unsubscribers.forEach((u) => u());
-      invitedCandidateUnsubs.forEach((u) => u());
-      invitedCandidateUnsubs.clear();
-    };
-  }, [
-    isDemoMode,
-    firebaseUser?.uid,
-    currentUser?.uid,
-    currentUser?.role,
-    pendingActivation,
-    emailVerificationRequired,
-  ]);
-
   // --- Auth Methods ---
+  const handleAuthSuccessPayload = useCallback(
+    async (res: sbService.AuthResponsePayload, fallbackEmail?: string) => {
+      setAuthUser(res.authUser);
+      if (res.emailVerificationRequired || res.needsEmailVerification) {
+        setEmailVerificationRequired(true);
+        setPendingVerificationEmail(res.authUser?.email || fallbackEmail || null);
+        setPendingActivation(false);
+        setCurrentUser(null);
+        setAuthReady(true);
+        return;
+      }
+
+      setEmailVerificationRequired(false);
+      setPendingVerificationEmail(null);
+      setPendingActivation(Boolean(res.pendingActivation));
+      setCurrentUser(res.profile);
+      setAuthReady(true);
+
+      if (res.accessToken && !res.pendingActivation) {
+        await bootstrapLiveData();
+      }
+    },
+    [bootstrapLiveData]
+  );
+
   const loginWithGoogle = async () => {
     writeDemoSessionMeta(null);
     setDemoHydrated(false);
     setIsDemoMode(false);
-    const cred = await signInWithPopup(auth, googleProvider);
-    showToast('Login berhasil', 'success', `Selamat datang, ${cred.user.displayName || cred.user.email}`);
+    isDemoModeRef.current = false;
+
+    const oauthUrl = await sbService.fetchGoogleOAuthUrl();
+    const popup = window.open(
+      oauthUrl,
+      'sipandu_google_oauth',
+      'width=560,height=680,menubar=no,toolbar=no,location=yes,resizable=yes,scrollbars=yes'
+    );
+
+    if (!popup) {
+      throw new Error(
+        'Jendela popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba kembali.'
+      );
+    }
+
+    const oauthPayload = await new Promise<{
+      access_token?: string;
+      refresh_token?: string;
+      code?: string;
+    }>((resolve, reject) => {
+      let settled = false;
+      let closeCheckTimer: number | null = null;
+      let timeoutTimer: number | null = null;
+
+      const cleanup = () => {
+        window.removeEventListener('message', onMessage);
+        if (closeCheckTimer !== null) window.clearInterval(closeCheckTimer);
+        if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+      };
+
+      const onMessage = (event: MessageEvent) => {
+        const origin = event.origin || '';
+        const allowed =
+          origin === window.location.origin ||
+          origin.endsWith('.run.app') ||
+          origin.startsWith('http://localhost:') ||
+          origin.startsWith('https://localhost:');
+        if (!allowed) return;
+
+        const data = event.data as {
+          type?: string;
+          access_token?: string;
+          refresh_token?: string;
+          code?: string;
+          error?: string;
+        } | null;
+
+        if (!data || data.type !== 'SUPABASE_OAUTH_CALLBACK') return;
+        if (settled) return;
+        settled = true;
+        cleanup();
+
+        if (data.error) {
+          reject(new Error(data.error));
+          return;
+        }
+        resolve({
+          access_token: data.access_token || undefined,
+          refresh_token: data.refresh_token || undefined,
+          code: data.code || undefined,
+        });
+      };
+
+      window.addEventListener('message', onMessage);
+
+      closeCheckTimer = window.setInterval(() => {
+        if (popup.closed && !settled) {
+          window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              reject(new Error('Jendela login Google ditutup sebelum proses selesai.'));
+            }
+          }, 700);
+        }
+      }, 500);
+
+      timeoutTimer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(new Error('Waktu tunggu autentikasi Google habis. Silakan coba lagi.'));
+        }
+      }, 120000);
+    });
+
+    const completed = await sbService.completeGoogleOAuth({
+      accessToken: oauthPayload.access_token,
+      refreshToken: oauthPayload.refresh_token,
+      code: oauthPayload.code,
+    });
+    await handleAuthSuccessPayload(completed);
+    showToast(
+      'Login berhasil',
+      'success',
+      `Selamat datang, ${completed.profile?.name || completed.authUser?.displayName || completed.authUser?.email || ''}`
+    );
   };
 
   const loginWithEmail = async (email: string, password: string, rememberMe: boolean) => {
     writeDemoSessionMeta(null);
     setDemoHydrated(false);
     setIsDemoMode(false);
-    await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+    isDemoModeRef.current = false;
+
     try {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      showToast('Login berhasil', 'success', `Selamat datang, ${cred.user.email}`);
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/operation-not-allowed') {
-        throw new Error(
-          'Provider Email/Password belum diaktifkan di Firebase Console. Silakan gunakan Login dengan Google atau Mode Demo.'
-        );
+      const res = await sbService.loginWithEmail(email.trim(), password, rememberMe);
+      await handleAuthSuccessPayload(res, email.trim());
+      if (!res.emailVerificationRequired) {
+        showToast('Login berhasil', 'success', `Selamat datang, ${res.authUser?.email || email.trim()}`);
       }
-      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-        throw new Error('Email atau kata sandi tidak sesuai. Periksa kembali kredensial Anda.');
+    } catch (err) {
+      if (err instanceof sbService.ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
+        setPendingVerificationEmail(err.email || email.trim().toLowerCase());
+        setEmailVerificationRequired(true);
+        setPendingActivation(false);
+        setCurrentUser(null);
+        return;
       }
-      throw new Error('Gagal masuk ke sistem. Pastikan koneksi internet stabil dan akun telah terdaftar.');
+      throw err;
     }
   };
 
@@ -1146,40 +816,32 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     writeDemoSessionMeta(null);
     setDemoHydrated(false);
     setIsDemoMode(false);
+    isDemoModeRef.current = false;
+
     if (!settings.registration_open) {
       throw new Error('Pendaftaran calon penguji saat ini sedang ditutup oleh Administrator.');
     }
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      await updateProfile(cred.user, { displayName: name.trim() });
-      await sendEmailVerification(cred.user);
+    const res = await sbService.registerWithEmail(name.trim(), email.trim(), password);
+    await handleAuthSuccessPayload(res, email.trim());
+    if (res.needsEmailVerification || res.emailVerificationRequired) {
       showToast(
         'Akun berhasil dibuat',
         'success',
         `Tautan verifikasi email telah dikirim ke ${email.trim()}. Silakan verifikasi email sebelum masuk.`
       );
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/email-already-in-use') {
-        throw new Error('Alamat email tersebut sudah terdaftar. Silakan masuk menggunakan email Anda.');
-      }
-      if (code === 'auth/weak-password') {
-        throw new Error('Kata sandi minimal 6 karakter.');
-      }
-      if (code === 'auth/operation-not-allowed') {
-        throw new Error('Pendaftaran Email/Password belum diaktifkan. Gunakan tombol Masuk dengan Google.');
-      }
-      throw new Error('Gagal membuat akun baru. Periksa kembali data Anda.');
+    } else {
+      showToast('Pendaftaran berhasil', 'success', `Selamat datang, ${name.trim()}.`);
     }
   };
 
   const resendVerificationEmail = async () => {
-    if (!firebaseUser) return;
-    await sendEmailVerification(firebaseUser);
+    const targetEmail = pendingVerificationEmail || authUser?.email;
+    if (!targetEmail) return;
+    await sbService.resendVerificationEmail(targetEmail);
     showToast(
       'Email verifikasi dikirim ulang',
       'success',
-      `Periksa kotak masuk atau folder spam pada ${firebaseUser.email}.`
+      `Periksa kotak masuk atau folder spam pada ${targetEmail}.`
     );
   };
 
@@ -1187,7 +849,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!email.trim() || !email.includes('@')) {
       throw new Error('Masukkan alamat email yang valid untuk reset kata sandi.');
     }
-    await sendPasswordResetEmail(auth, email.trim());
+    await sbService.sendResetPassword(email.trim());
     showToast('Tautan reset dikirim', 'success', `Email pemulihan kata sandi dikirim ke ${email.trim()}.`);
   };
 
@@ -1230,9 +892,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const logout = async () => {
-    if (!isDemoMode && currentUser && firebaseUser?.emailVerified) {
+    if (!isDemoMode && currentUser && sbService.getAccessToken()) {
       try {
-        await fsService.logAuditEvent({
+        await sbService.logAuditEvent({
           actorUid: currentUser.uid,
           actorName: currentUser.name,
           action: 'LOGOUT',
@@ -1244,15 +906,31 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         // Ignore audit failure on logout
       }
     }
-    if (!isDemoMode && firebaseUser) {
-      await signOut(auth);
+    if (!isDemoMode) {
+      await sbService.logoutSession();
     }
     writeDemoSessionMeta(null);
     setDemoHydrated(false);
     setIsDemoMode(false);
+    isDemoModeRef.current = false;
+    setAuthUser(null);
     setCurrentUser(null);
     setPendingActivation(false);
     setEmailVerificationRequired(false);
+    setPendingVerificationEmail(null);
+    setUsers([]);
+    setCandidates([]);
+    setDocuments([]);
+    setInvitations([]);
+    setEvents([]);
+    setEventCandidates([]);
+    setEventVoters([]);
+    setParticipations([]);
+    setBallots([]);
+    setTallies([]);
+    setAuditLogs([]);
+    setAnnouncements([]);
+    setNotifications([]);
     showToast('Berhasil keluar', 'info', 'Sesi Anda telah diakhiri dengan aman.');
   };
 
@@ -1273,9 +951,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const safeLogAuditEvent = useCallback(
-    async (params: Parameters<typeof fsService.logAuditEvent>[0]) => {
+    async (params: Parameters<typeof sbService.logAuditEvent>[0]) => {
       try {
-        await fsService.logAuditEvent(params);
+        await sbService.logAuditEvent(params);
       } catch (auditErr) {
         console.warn('Pencatatan log audit dilewati:', auditErr);
       }
@@ -1297,8 +975,11 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast(isNew ? 'Pengguna ditambahkan (DEMO)' : 'Data pengguna diperbarui (DEMO)', 'success');
       return;
     }
-    await fsService.upsertUserProfile(user, isNew);
+    await sbService.upsertUserProfile(user, isNew);
     setUsers((prev) => upsertByKey(prev, next, (u) => u.uid));
+    if (currentUser && currentUser.uid === next.uid) {
+      setCurrentUser(next);
+    }
     if (currentUser) {
       await safeLogAuditEvent({
         actorUid: currentUser.uid,
@@ -1341,9 +1022,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
 
-    await fsService.removeUserProfile(uid);
+    await sbService.removeUserProfile(uid);
     for (const c of linkedCandidates) {
-      await fsService.removeCandidate(c.candidate_id);
+      await sbService.removeCandidate(c.candidate_id);
     }
     setUsers((prev) => prev.filter((u) => u.uid !== uid));
     if (linkedIds.size > 0) {
@@ -1444,7 +1125,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     if (Object.keys(cleanUpdates).length > 0) {
-      await fsService.updateOwnProfile(currentUser.uid, cleanUpdates);
+      await sbService.updateOwnProfile(currentUser.uid, cleanUpdates);
       setCurrentUser(updatedUser);
       setUsers((prev) => prev.map((u) => (u.uid === updatedUser.uid ? updatedUser : u)));
     }
@@ -1453,7 +1134,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (editableCandidate) {
       const synced = buildSyncedCandidate(editableCandidate);
       try {
-        await fsService.updateCandidateByApplicant(synced);
+        await sbService.updateCandidateByApplicant(synced);
         const persistedCandidate: Candidate = {
           ...synced,
           eligibility_status:
@@ -1483,16 +1164,16 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const uploadMyProfilePhoto = async (
     file: File,
-    onProgress?: (info: fsService.UploadProgressInfo) => void
+    onProgress?: (info: sbService.UploadProgressInfo) => void
   ): Promise<string> => {
     if (!currentUser) throw new Error('Anda harus masuk terlebih dahulu.');
     let photoUrl = '';
     if (isDemoMode) {
       onProgress?.({ percent: 45, label: 'Mengoptimalkan foto profil...' });
-      photoUrl = await fsService.prepareProfilePhotoDataUrl(file);
+      photoUrl = await sbService.prepareProfilePhotoDataUrl(file);
       onProgress?.({ percent: 90, label: 'Menyimpan foto profil...' });
     } else {
-      photoUrl = await fsService.uploadUserProfilePhoto(currentUser.uid, file, onProgress);
+      photoUrl = await sbService.uploadUserProfilePhoto(currentUser.uid, file, onProgress);
     }
     await updateMyProfile({ photo_url: photoUrl });
     onProgress?.({ percent: 100, label: 'Foto profil diperbarui!' });
@@ -1523,7 +1204,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (isDemoMode) {
         setUsers((prev) => [{ ...newUser, created_at: new Date().toISOString() }, ...prev]);
       } else {
-        await fsService.upsertUserProfile(newUser, true);
+        await sbService.upsertUserProfile(newUser, true);
+        setUsers((prev) => [{ ...newUser, created_at: new Date().toISOString() }, ...prev]);
       }
       importedCount += 1;
     }
@@ -1603,7 +1285,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (isDemoMode) {
         setCandidates((prev) => [newCandidate, ...prev]);
       } else {
-        await fsService.saveCandidate(newCandidate, true);
+        await sbService.saveCandidate(newCandidate, true);
+        setCandidates((prev) => [newCandidate, ...prev]);
       }
       importedCount += 1;
     }
@@ -1639,7 +1322,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast(isNew ? 'Calon penguji ditambahkan (DEMO)' : 'Data calon diperbarui (DEMO)', 'success');
       return;
     }
-    await fsService.saveCandidate(candidate, isNew);
+    await sbService.saveCandidate(candidate, isNew);
     setCandidates((prev) => upsertByKey(prev, candidate, (c) => c.candidate_id));
     if (currentUser) {
       await safeLogAuditEvent({
@@ -1736,12 +1419,12 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       isNew && !candidates.some((c) => c.candidate_id === nextCandidate.candidate_id);
 
     if (effectiveIsNew) {
-      await fsService.saveCandidate(nextCandidate, true);
+      await sbService.saveCandidate(nextCandidate, true);
     } else {
       if (!candidate.applicant_uid && linkedInvitation?.candidate_id === nextCandidate.candidate_id) {
-        await fsService.claimInvitedCandidateRecord(nextCandidate.candidate_id, currentUser.uid);
+        await sbService.claimInvitedCandidateRecord(nextCandidate.candidate_id, currentUser.uid);
       }
-      await fsService.updateCandidateByApplicant(nextCandidate);
+      await sbService.updateCandidateByApplicant(nextCandidate);
     }
 
     setCandidates((prev) => upsertByKey(prev, nextCandidate, (c) => c.candidate_id));
@@ -1754,7 +1437,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         !linkedInvitation.candidate_id ||
         !linkedInvitation.claimed_by_uid)
     ) {
-      await fsService.claimInvitationByApplicant({
+      await sbService.claimInvitationByApplicant({
         invitationId: linkedInvitation.invitation_id,
         claimedByUid: currentUser.uid,
         candidateId: nextCandidate.candidate_id,
@@ -1778,7 +1461,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (hasProfileDiff) {
       try {
-        await fsService.updateOwnProfile(currentUser.uid, profileSyncUpdates);
+        await sbService.updateOwnProfile(currentUser.uid, profileSyncUpdates);
         setCurrentUser(syncedUserProfile);
         setUsers((prev) => prev.map((u) => (u.uid === syncedUserProfile.uid ? syncedUserProfile : u)));
       } catch (profileSyncErr) {
@@ -1787,7 +1470,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     try {
-      await fsService.logAuditEvent({
+      await sbService.logAuditEvent({
         actorUid: currentUser.uid,
         actorName: syncedUserProfile.name || currentUser.name || 'Pengguna',
         action: submitNow ? 'KIRIM_PENDAFTARAN' : 'SIMPAN_DRAFT_PENDAFTARAN',
@@ -1845,17 +1528,38 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
 
-    await fsService.claimInvitationByApplicant({
+    await sbService.claimInvitationByApplicant({
       invitationId: inv.invitation_id,
       claimedByUid: currentUser.uid,
       candidateId: inv.candidate_id,
       status: 'claimed',
     });
 
+    setInvitations((prev) =>
+      prev.map((item) =>
+        item.invitation_id === inv.invitation_id
+          ? {
+              ...item,
+              status: 'claimed',
+              claimed_by_uid: currentUser.uid,
+              claimed_at: item.claimed_at || now,
+              updated_at: now,
+            }
+          : item
+      )
+    );
+
     if (inv.candidate_id) {
       const existingPreReg = candidates.find((c) => c.candidate_id === inv.candidate_id);
       if (existingPreReg && !existingPreReg.applicant_uid) {
-        await fsService.claimInvitedCandidateRecord(inv.candidate_id, currentUser.uid);
+        await sbService.claimInvitedCandidateRecord(inv.candidate_id, currentUser.uid);
+        setCandidates((prev) =>
+          prev.map((c) =>
+            c.candidate_id === inv.candidate_id
+              ? { ...c, applicant_uid: currentUser.uid, updated_at: now }
+              : c
+          )
+        );
       }
     }
 
@@ -1886,7 +1590,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast('Calon dihapus (DEMO)', 'success');
       return;
     }
-    await fsService.removeCandidate(candidateId);
+    await sbService.removeCandidate(candidateId);
     setCandidates((prev) => prev.filter((c) => c.candidate_id !== candidateId));
     setDocuments((prev) => prev.filter((d) => d.candidate_id !== candidateId));
     setEventCandidates((prev) => prev.filter((ec) => ec.candidate_id !== candidateId));
@@ -1919,7 +1623,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast('Status dokumen diperbarui (DEMO)', 'success');
       return;
     }
-    await fsService.saveCandidateDocument(docItem, isNew, isApplicantEdit);
+    await sbService.saveCandidateDocument(docItem, isNew, isApplicantEdit);
     setDocuments((prev) => upsertByKey(prev, docItem, (d) => d.document_id));
     if (currentUser) {
       await safeLogAuditEvent({
@@ -1942,10 +1646,10 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     candidateId: string,
     docType: string,
     file: File,
-    onProgress?: (info: fsService.UploadProgressInfo) => void
+    onProgress?: (info: sbService.UploadProgressInfo) => void
   ) => {
     if (!currentUser) throw new Error('Anda harus masuk terlebih dahulu.');
-    fsService.validateCandidateUploadFile(file, 'candidate_documents');
+    sbService.validateCandidateUploadFile(file, 'candidate_documents');
     const now = new Date().toISOString();
 
     let docUrl = '';
@@ -1954,13 +1658,13 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await new Promise((r) => window.setTimeout(r, 150));
       onProgress?.({ percent: 65, label: 'Memproses pratinjau berkas (DEMO)...' });
       try {
-        docUrl = await fsService.prepareDirectDocumentUrl(file);
+        docUrl = await sbService.prepareDirectDocumentUrl(file);
       } catch {
         docUrl = `https://example.invalid/demo/${encodeURIComponent(file.name)}`;
       }
       onProgress?.({ percent: 90, label: 'Menyimpan dokumen (DEMO)...' });
     } else {
-      docUrl = await fsService.uploadCandidateFile(
+      docUrl = await sbService.uploadCandidateFile(
         candidateId,
         file,
         'candidate_documents',
@@ -1991,7 +1695,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast('Dokumen dihapus (DEMO)', 'success');
       return;
     }
-    await fsService.removeCandidateDocument(documentId);
+    await sbService.removeCandidateDocument(documentId);
+    setDocuments((prev) => prev.filter((d) => d.document_id !== documentId));
     showToast('Dokumen berhasil dihapus', 'success');
   };
 
@@ -2058,7 +1763,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (isDemoMode) {
         setCandidates((prev) => upsertByKey(prev, preCandidate, (c) => c.candidate_id));
       } else {
-        await fsService.saveCandidate(preCandidate, true);
+        await sbService.saveCandidate(preCandidate, true);
+        setCandidates((prev) => upsertByKey(prev, preCandidate, (c) => c.candidate_id));
       }
     }
 
@@ -2093,7 +1799,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return inv;
     }
 
-    await fsService.saveInvitation(inv, true);
+    await sbService.saveInvitation(inv, true);
     setInvitations((prev) => upsertByKey(prev, inv, (i) => i.invitation_id));
     await safeLogAuditEvent({
       actorUid: currentUser.uid,
@@ -2121,7 +1827,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast('Undangan dibatalkan (DEMO)', 'info');
       return;
     }
-    await fsService.saveInvitation(updated, false);
+    await sbService.saveInvitation(updated, false);
     setInvitations((prev) => prev.map((i) => (i.invitation_id === invitationId ? updated : i)));
     await safeLogAuditEvent({
       actorUid: currentUser.uid,
@@ -2165,9 +1871,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
 
-    await fsService.removeInvitation(invitationId);
+    await sbService.removeInvitation(invitationId);
     if (linkedCand) {
-      await fsService.removeCandidate(linkedCand.candidate_id);
+      await sbService.removeCandidate(linkedCand.candidate_id);
       setCandidates((prev) => prev.filter((c) => c.candidate_id !== linkedCand.candidate_id));
       setDocuments((prev) => prev.filter((d) => d.candidate_id !== linkedCand.candidate_id));
       setEventCandidates((prev) => prev.filter((ec) => ec.candidate_id !== linkedCand.candidate_id));
@@ -2223,8 +1929,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     candidateIds?: string[],
     voterUids?: string[]
   ) => {
-    if (isDemoMode) {
-      setEvents((prev) => upsertByKey(prev, evt, (e) => e.event_id));
+    const updateLocalEventLinks = () => {
       if (candidateIds) {
         setEventCandidates((prev) => {
           const others = prev.filter((ec) => ec.event_id !== evt.event_id);
@@ -2257,6 +1962,11 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return [...others, ...nextVoters];
         });
       }
+    };
+
+    if (isDemoMode) {
+      setEvents((prev) => upsertByKey(prev, evt, (e) => e.event_id));
+      updateLocalEventLinks();
       appendDemoAudit(
         isNew ? 'BUAT_GELOMBANG' : 'UBAH_GELOMBANG',
         'voting_events',
@@ -2267,18 +1977,14 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
 
-    await fsService.saveVotingEvent(evt, isNew);
+    const mappedCandidates = candidateIds?.map((cid) => ({
+      candidate_id: cid,
+      candidate_type: candidates.find((c) => c.candidate_id === cid)?.candidate_type || ('dosen' as const),
+    }));
+    await sbService.saveVotingEvent(evt, isNew, mappedCandidates, voterUids);
     setEvents((prev) => upsertByKey(prev, evt, (e) => e.event_id));
-    if (candidateIds) {
-      const mapped = candidateIds.map((cid) => ({
-        candidate_id: cid,
-        candidate_type: candidates.find((c) => c.candidate_id === cid)?.candidate_type || ('dosen' as const),
-      }));
-      await fsService.syncEventCandidates(evt.event_id, mapped, eventCandidates);
-    }
-    if (voterUids) {
-      await fsService.syncEventVoters(evt.event_id, voterUids, eventVoters);
-    }
+    updateLocalEventLinks();
+
     if (currentUser) {
       await safeLogAuditEvent({
         actorUid: currentUser.uid,
@@ -2308,7 +2014,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast('Gelombang pendaftaran dihapus (DEMO)', 'success');
       return;
     }
-    await fsService.removeVotingEvent(eventId);
+    await sbService.removeVotingEvent(eventId);
     setEvents((prev) => prev.filter((e) => e.event_id !== eventId));
     setEventCandidates((prev) => prev.filter((ec) => ec.event_id !== eventId));
     setEventVoters((prev) => prev.filter((ev) => ev.event_id !== eventId));
@@ -2378,12 +2084,21 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return newPart;
     }
 
-    const result = await fsService.submitRecommendationAtomic({
+    const result = await sbService.submitRecommendationAtomic({
       eventId,
       voterUid: currentUser.uid,
       voterName: currentUser.name,
       selectedCandidateIds,
     });
+    setParticipations((prev) => [...prev, result]);
+    setEventVoters((prev) =>
+      prev.map((ev) =>
+        ev.event_id === eventId && ev.voter_uid === currentUser.uid
+          ? { ...ev, participation_status: 'sudah' }
+          : ev
+      )
+    );
+    void bootstrapLiveData(true);
     showToast('Rekomendasi berhasil dikirim', 'success', `Nomor bukti: ${result.receipt_id}`);
     return result;
   };
@@ -2419,7 +2134,11 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
 
-    await fsService.publishEventTally(tally, currentUser.uid);
+    await sbService.publishEventTally(tally);
+    setTallies((prev) => [
+      ...prev.filter((t) => t.event_id !== eventId),
+      tally,
+    ]);
     await safeLogAuditEvent({
       actorUid: currentUser.uid,
       actorName: currentUser.name,
@@ -2437,7 +2156,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast('Pengumuman disimpan (DEMO)', 'success');
       return;
     }
-    await fsService.saveAnnouncement(ann, isNew);
+    await sbService.saveAnnouncement(ann, isNew);
     setAnnouncements((prev) => upsertByKey(prev, ann, (a) => a.announcement_id));
     showToast('Pengumuman berhasil disimpan', 'success');
   };
@@ -2455,7 +2174,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast('Pengumuman dihapus (DEMO)', 'success');
       return;
     }
-    await fsService.removeAnnouncement(announcementId);
+    await sbService.removeAnnouncement(announcementId);
     setAnnouncements((prev) => prev.filter((a) => a.announcement_id !== announcementId));
     if (currentUser) {
       await safeLogAuditEvent({
@@ -2474,15 +2193,19 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notif: Omit<AppNotification, 'notification_id' | 'created_at' | 'is_read'>
   ) => {
     const id = generateSafeId('notif');
+    const createdNotif: AppNotification = {
+      ...notif,
+      notification_id: id,
+      is_read: false,
+      created_at: new Date().toISOString(),
+    };
     if (isDemoMode) {
-      setNotifications((prev) => [
-        { ...notif, notification_id: id, is_read: false, created_at: new Date().toISOString() },
-        ...prev,
-      ]);
+      setNotifications((prev) => [createdNotif, ...prev]);
       showToast('Notifikasi dikirim (DEMO)', 'success');
       return;
     }
-    await fsService.createNotification({ ...notif, notification_id: id, is_read: false });
+    await sbService.createNotification({ ...notif, notification_id: id, is_read: false });
+    setNotifications((prev) => [createdNotif, ...prev]);
     showToast('Notifikasi berhasil dikirim', 'success');
   };
 
@@ -2493,7 +2216,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
       return;
     }
-    await fsService.markNotificationRead(notificationId);
+    await sbService.markNotificationRead(notificationId);
     setNotifications((prev) =>
       prev.map((n) => (n.notification_id === notificationId ? { ...n, is_read: true } : n))
     );
@@ -2512,7 +2235,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast('Pengaturan sistem disimpan (DEMO)', 'success');
       return;
     }
-    await fsService.saveSystemSettings(nextSettings, currentUser.uid);
+    await sbService.saveSystemSettings(nextSettings);
     setSettings(nextSettings);
     writeCachedLiveSettings(nextSettings);
     await safeLogAuditEvent({
@@ -2548,8 +2271,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       value={{
         authReady,
         isDemoMode,
-        isFirebaseConnected,
-        firebaseUser,
+        isBackendConnected,
+        authUser,
+        pendingVerificationEmail,
         currentUser,
         pendingActivation,
         emailVerificationRequired,

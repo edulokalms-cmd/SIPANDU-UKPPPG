@@ -23,7 +23,7 @@ import { useToast } from '../contexts/ToastContext';
 import {
   prepareProfilePhotoDataUrl,
   uploadUserProfilePhoto,
-} from '../services/firestoreService';
+} from '../services/supabaseService';
 import {
   downloadVotersImportTemplateXlsx,
   parseImportedVotersFile,
