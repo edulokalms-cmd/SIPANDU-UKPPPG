@@ -49,6 +49,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
+          navigateFallbackDenylist: [/^\/api\//, /^\/auth\/callback/],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/image_c1ea7aa8.png'],
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,

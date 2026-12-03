@@ -724,6 +724,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const allowed =
           origin === window.location.origin ||
           origin.endsWith('.run.app') ||
+          origin.endsWith('.vercel.app') ||
           origin.startsWith('http://localhost:') ||
           origin.startsWith('https://localhost:');
         if (!allowed) return;
