@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { CandidateAvatar } from '../components/CandidateAvatar';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { DataTablePagination } from '../components/DataTablePagination';
 import { EmptyState } from '../components/EmptyState';
 import { ExcelImportModal } from '../components/ExcelImportModal';
@@ -69,6 +70,7 @@ export const CandidatesPage: React.FC = () => {
     documents,
     dataLoading,
     saveCandidate,
+    deleteCandidate,
     importCandidatesBatch,
     saveDocument,
   } = useAppData();
@@ -90,6 +92,28 @@ export const CandidatesPage: React.FC = () => {
   const [editing, setEditing] = useState<Candidate | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deletingTarget, setDeletingTarget] = useState<Candidate | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const handleConfirmDeleteCandidate = async () => {
+    if (!deletingTarget) return;
+    setDeleting(true);
+    try {
+      await deleteCandidate(deletingTarget.candidate_id);
+      if (detailCandidate?.candidate_id === deletingTarget.candidate_id) {
+        setDetailCandidate(null);
+      }
+      setDeletingTarget(null);
+    } catch (err) {
+      showToast(
+        'Gagal menghapus calon penguji',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const existingCandidateKeys = useMemo(
     () =>
@@ -483,14 +507,24 @@ export const CandidatesPage: React.FC = () => {
                       Lihat Profil
                     </button>
                     {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => openEdit(c)}
-                        className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#F4F8F7] border border-[#E3ECE9] px-3 py-2 text-xs font-semibold text-[#243331] hover:bg-[#E3ECE9]/50"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        Edit
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEdit(c)}
+                          className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#F4F8F7] border border-[#E3ECE9] px-3 py-2 text-xs font-semibold text-[#243331] hover:bg-[#E3ECE9]/50"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingTarget(c)}
+                          title="Hapus calon penguji"
+                          className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-red-200 bg-red-50/80 px-2.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -1013,6 +1047,16 @@ export const CandidatesPage: React.FC = () => {
           onConfirmImport={importCandidatesBatch}
         />
       )}
+
+      <ConfirmDeleteModal
+        open={Boolean(deletingTarget)}
+        title="Hapus Data Calon Penguji?"
+        description="Data calon penguji beserta seluruh dokumen pendukung dan tautan gelombangnya akan dihapus permanen."
+        itemLabel={deletingTarget ? formatCandidateFullName(deletingTarget) : undefined}
+        loading={deleting}
+        onCancel={() => setDeletingTarget(null)}
+        onConfirm={handleConfirmDeleteCandidate}
+      />
     </div>
   );
 };

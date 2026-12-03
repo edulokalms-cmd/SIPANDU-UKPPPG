@@ -5,9 +5,11 @@ import {
   ClipboardCheck,
   ExternalLink,
   FileText,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import { CandidateAvatar } from '../components/CandidateAvatar';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
 import { EmptyState } from '../components/EmptyState';
 import { EligibilityBadge, RegistrationSourceBadge } from '../components/StatusBadge';
@@ -28,7 +30,7 @@ import {
 } from '../utils/formatters';
 
 export const VerificationPage: React.FC = () => {
-  const { currentUser, candidates, documents, saveCandidate, saveDocument } = useAppData();
+  const { currentUser, candidates, documents, saveCandidate, saveDocument, deleteApplicantDocument } = useAppData();
   const { showToast } = useToast();
 
   const [selectedId, setSelectedId] = useState<string>(candidates[0]?.candidate_id || '');
@@ -38,6 +40,28 @@ export const VerificationPage: React.FC = () => {
   const [previewDoc, setPreviewDoc] = useState<CandidateDocument | null>(null);
   const [docNoteMap, setDocNoteMap] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [deletingDoc, setDeletingDoc] = useState<CandidateDocument | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const handleConfirmDeleteDoc = async () => {
+    if (!deletingDoc) return;
+    setDeleting(true);
+    try {
+      await deleteApplicantDocument(deletingDoc.document_id);
+      if (previewDoc?.document_id === deletingDoc.document_id) {
+        setPreviewDoc(null);
+      }
+      setDeletingDoc(null);
+    } catch (err) {
+      showToast(
+        'Gagal menghapus dokumen',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const filteredCandidates = useMemo(() => {
     return candidates.filter((c) => {
@@ -357,6 +381,14 @@ export const VerificationPage: React.FC = () => {
                           >
                             Tolak
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingDoc(docItem)}
+                            title="Hapus dokumen"
+                            className="rounded-lg border border-red-200 bg-white p-1.5 text-red-700 hover:bg-red-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -413,6 +445,16 @@ export const VerificationPage: React.FC = () => {
       </div>
 
       <DocumentPreviewModal docItem={previewDoc} onClose={() => setPreviewDoc(null)} />
+
+      <ConfirmDeleteModal
+        open={Boolean(deletingDoc)}
+        title="Hapus Dokumen Pendaftar?"
+        description="Berkas dokumen ini akan dihapus permanen dari daftar dokumen calon penguji."
+        itemLabel={deletingDoc ? `${deletingDoc.document_type} — ${deletingDoc.file_name}` : undefined}
+        loading={deleting}
+        onCancel={() => setDeletingDoc(null)}
+        onConfirm={handleConfirmDeleteDoc}
+      />
     </div>
   );
 };

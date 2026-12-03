@@ -6,12 +6,15 @@ import {
   Save,
   Settings,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { useAppData } from '../contexts/AppDataContext';
 import { useToast } from '../contexts/ToastContext';
 import { APP_LOGO_IMAGE } from '../data/demoData';
-import type { RegistrationMode, SystemSettings } from '../types';
+import type { Announcement, RegistrationMode, SystemSettings } from '../types';
 import {
+  formatDateId,
   generateSafeId,
   REGISTRATION_MODE_DESCRIPTIONS,
   REGISTRATION_MODE_LABELS,
@@ -21,7 +24,7 @@ const REGISTRATION_MODES: RegistrationMode[] = ['terbuka', 'undangan', 'kombinas
 const SETTINGS_UNSAVED_KEY = 'sipandu_ukin_settings_unsaved_v1';
 
 export const SystemSettingsPage: React.FC = () => {
-  const { settings, saveSettings, saveAnnouncement, sendNotification } = useAppData();
+  const { settings, announcements, saveSettings, saveAnnouncement, deleteAnnouncement, sendNotification } = useAppData();
   const { showToast } = useToast();
 
   const [form, setForm] = useState<SystemSettings>(settings);
@@ -86,9 +89,28 @@ export const SystemSettingsPage: React.FC = () => {
 
   const [annTitle, setAnnTitle] = useState('');
   const [annContent, setAnnContent] = useState('');
+  const [deletingAnn, setDeletingAnn] = useState<Announcement | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [notifTitle, setNotifTitle] = useState('');
   const [notifMessage, setNotifMessage] = useState('');
+
+  const handleConfirmDeleteAnnouncement = async () => {
+    if (!deletingAnn) return;
+    setDeleting(true);
+    try {
+      await deleteAnnouncement(deletingAnn.announcement_id);
+      setDeletingAnn(null);
+    } catch (err) {
+      showToast(
+        'Gagal menghapus pengumuman',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -446,8 +468,52 @@ export const SystemSettingsPage: React.FC = () => {
               Kirim Notifikasi Dalam Aplikasi
             </button>
           </form>
+
+          <div className="rounded-2xl bg-white border border-[#E3ECE9] p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-bold text-[#243331]">
+                Daftar Pengumuman ({announcements.length})
+              </p>
+            </div>
+            {announcements.length === 0 ? (
+              <p className="text-xs text-[#71817E]">Belum ada pengumuman yang diterbitkan.</p>
+            ) : (
+              <div className="space-y-2.5 max-h-60 overflow-y-auto">
+                {announcements.map((ann) => (
+                  <div
+                    key={ann.announcement_id}
+                    className="rounded-xl bg-[#F4F8F7] border border-[#E3ECE9] p-3 flex items-start justify-between gap-2.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#243331] truncate">{ann.title}</p>
+                      <p className="text-[11px] text-[#71817E] line-clamp-2 mt-0.5">{ann.content}</p>
+                      <p className="text-[10px] text-[#71817E] mt-1">{formatDateId(ann.created_at)}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingAnn(ann)}
+                      title="Hapus pengumuman"
+                      className="p-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
+
+      <ConfirmDeleteModal
+        open={Boolean(deletingAnn)}
+        title="Hapus Pengumuman?"
+        description="Pengumuman ini akan dihapus dan tidak lagi ditampilkan pada halaman informasi pendaftar."
+        itemLabel={deletingAnn?.title}
+        loading={deleting}
+        onCancel={() => setDeletingAnn(null)}
+        onConfirm={handleConfirmDeleteAnnouncement}
+      />
     </div>
   );
 };

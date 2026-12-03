@@ -551,7 +551,7 @@ service cloud.firestore {
         && incoming().updated_at == request.time
         && canUpdateCandidate(incoming(), existing());
 
-      allow delete: if isSuperAdmin();
+      allow delete: if isAdmin();
     }
 
     match /candidate_documents/{documentId} {
@@ -626,7 +626,7 @@ service cloud.firestore {
         && incoming().updated_at == request.time
         && canUpdateInvitation(incoming(), existing());
 
-      allow delete: if isSuperAdmin();
+      allow delete: if isAdmin();
     }
 
     match /voting_events/{eventId} {
@@ -647,7 +647,7 @@ service cloud.firestore {
         && incoming().created_at == existing().created_at
         && incoming().updated_at == request.time;
 
-      allow delete: if isSuperAdmin();
+      allow delete: if isAdmin();
     }
 
     match /event_candidates/{linkId} {
@@ -768,7 +768,7 @@ service cloud.firestore {
         && incoming().announcement_id == existing().announcement_id
         && incoming().created_at == existing().created_at;
 
-      allow delete: if isSuperAdmin();
+      allow delete: if isAdmin();
     }
 
     match /notifications/{notificationId} {

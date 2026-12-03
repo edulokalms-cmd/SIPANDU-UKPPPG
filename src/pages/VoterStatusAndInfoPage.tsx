@@ -41,6 +41,7 @@ import {
   REGISTRATION_MODE_LABELS,
   REGISTRATION_SOURCE_LABELS,
   ROLE_LABELS,
+  splitAcademicTitles,
 } from '../utils/formatters';
 
 export const RegistrationStatusPage: React.FC = () => {
@@ -619,12 +620,40 @@ export const ParticipationStatusPage: React.FC = () => {
 };
 
 export const ProfilePage: React.FC = () => {
-  const { currentUser, updateMyProfile, uploadMyProfilePhoto } = useAppData();
+  const { currentUser, candidates, invitations, updateMyProfile, uploadMyProfilePhoto } = useAppData();
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoProgress, setPhotoProgress] = useState<{ percent: number; label: string } | null>(null);
+
+  const myInvitation = useMemo(() => {
+    if (!currentUser) return undefined;
+    const emailLower = currentUser.email.toLowerCase();
+    return invitations.find(
+      (i) =>
+        i.status !== 'revoked' &&
+        (i.claimed_by_uid === currentUser.uid || i.invited_email.toLowerCase() === emailLower)
+    );
+  }, [invitations, currentUser]);
+
+  const myCandidate = useMemo(() => {
+    if (!currentUser) return undefined;
+    return (
+      candidates.find((c) => c.applicant_uid === currentUser.uid) ||
+      (myInvitation?.candidate_id
+        ? candidates.find((c) => c.candidate_id === myInvitation.candidate_id)
+        : undefined)
+    );
+  }, [candidates, currentUser, myInvitation]);
+
+  const isCandidateLocked =
+    myCandidate?.eligibility_status === 'memenuhi_syarat' ||
+    myCandidate?.eligibility_status === 'tidak_memenuhi_syarat' ||
+    myCandidate?.eligibility_status === 'dalam_pemeriksaan';
+
   const [form, setForm] = useState({
     name: currentUser?.name || '',
+    front_title: '',
+    academic_title: '',
     employee_id: currentUser?.employee_id || '',
     institution: currentUser?.institution || 'Universitas Hamzanwadi',
     phone: currentUser?.phone || '',
@@ -636,33 +665,53 @@ export const ProfilePage: React.FC = () => {
 
   const { showToast } = useToast();
 
-  const currentProfileValues = useMemo(
-    () =>
-      currentUser
-        ? {
-            name: currentUser.name || '',
-            employee_id: currentUser.employee_id || '',
-            institution: currentUser.institution || 'Universitas Hamzanwadi',
-            phone: currentUser.phone || '',
-            faculty: currentUser.faculty || '',
-            study_program: currentUser.study_program || '',
-            position: currentUser.position || '',
-          }
-        : null,
-    [
-      currentUser?.name,
-      currentUser?.employee_id,
-      currentUser?.institution,
-      currentUser?.phone,
-      currentUser?.faculty,
-      currentUser?.study_program,
-      currentUser?.position,
-    ]
-  );
+  const currentProfileValues = useMemo(() => {
+    if (!currentUser) return null;
+    const titles = myCandidate
+      ? splitAcademicTitles(myCandidate.front_title, myCandidate.academic_title)
+      : { frontTitle: '', backTitle: '' };
+    return {
+      name: currentUser.name || myCandidate?.name || '',
+      front_title: titles.frontTitle,
+      academic_title: titles.backTitle,
+      employee_id: currentUser.employee_id || myCandidate?.nidn_or_nuptk || '',
+      institution: currentUser.institution || myCandidate?.institution || 'Universitas Hamzanwadi',
+      phone: currentUser.phone || myCandidate?.phone || '',
+      faculty: currentUser.faculty || myCandidate?.faculty || '',
+      study_program: currentUser.study_program || myCandidate?.study_program || '',
+      position: currentUser.position || myCandidate?.academic_rank || '',
+    };
+  }, [
+    currentUser?.name,
+    currentUser?.employee_id,
+    currentUser?.institution,
+    currentUser?.phone,
+    currentUser?.faculty,
+    currentUser?.study_program,
+    currentUser?.position,
+    myCandidate?.candidate_id,
+    myCandidate?.name,
+    myCandidate?.front_title,
+    myCandidate?.academic_title,
+    myCandidate?.nidn_or_nuptk,
+    myCandidate?.institution,
+    myCandidate?.phone,
+    myCandidate?.faculty,
+    myCandidate?.study_program,
+    myCandidate?.academic_rank,
+    myCandidate?.updated_at,
+  ]);
 
   const profileSig = useMemo(
-    () => (currentProfileValues ? JSON.stringify(currentProfileValues) : ''),
-    [currentProfileValues]
+    () =>
+      currentProfileValues
+        ? JSON.stringify({
+            ...currentProfileValues,
+            candId: myCandidate?.candidate_id || '',
+            candUpdatedAt: myCandidate?.updated_at || '',
+          })
+        : '',
+    [currentProfileValues, myCandidate?.candidate_id, myCandidate?.updated_at]
   );
 
   useEffect(() => {
@@ -676,7 +725,17 @@ export const ProfilePage: React.FC = () => {
       if (raw) {
         const cached = JSON.parse(raw) as { form?: typeof form; baseSig?: string };
         if (cached?.form && cached.baseSig === profileSig) {
-          setForm(cached.form);
+          setForm({
+            name: cached.form.name || '',
+            front_title: cached.form.front_title || '',
+            academic_title: cached.form.academic_title || '',
+            employee_id: cached.form.employee_id || '',
+            institution: cached.form.institution || 'Universitas Hamzanwadi',
+            phone: cached.form.phone || '',
+            faculty: cached.form.faculty || '',
+            study_program: cached.form.study_program || '',
+            position: cached.form.position || '',
+          });
           return;
         }
       }
@@ -688,11 +747,12 @@ export const ProfilePage: React.FC = () => {
   }, [currentUser, currentProfileValues, profileSig, hydratedProfileKey]);
 
   useEffect(() => {
-    if (!currentUser || !hydratedProfileKey) return;
+    if (!currentUser || !hydratedProfileKey || !currentProfileValues) return;
     const formSig = JSON.stringify(form);
+    const baseFormSig = JSON.stringify(currentProfileValues);
     const cacheKey = `sipandu_ukin_profile_unsaved_${currentUser.uid}`;
     try {
-      if (formSig !== profileSig) {
+      if (formSig !== baseFormSig) {
         window.localStorage.setItem(
           cacheKey,
           JSON.stringify({
@@ -706,9 +766,17 @@ export const ProfilePage: React.FC = () => {
     } catch {
       // Ignore storage quota errors
     }
-  }, [currentUser, form, profileSig, hydratedProfileKey]);
+  }, [currentUser, form, currentProfileValues, profileSig, hydratedProfileKey]);
 
   if (!currentUser) return null;
+
+  const displayProfileName = myCandidate
+    ? formatCandidateFullName({
+        name: currentUser.name || myCandidate.name,
+        front_title: myCandidate.front_title,
+        academic_title: myCandidate.academic_title,
+      })
+    : currentUser.name;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -720,6 +788,12 @@ export const ProfilePage: React.FC = () => {
     try {
       await updateMyProfile({
         name: form.name.trim(),
+        ...(myCandidate && !isCandidateLocked
+          ? {
+              front_title: form.front_title.trim(),
+              academic_title: form.academic_title.trim(),
+            }
+          : {}),
         employee_id: form.employee_id.trim(),
         institution: form.institution.trim() || 'Universitas Hamzanwadi',
         phone: form.phone.trim(),
@@ -777,7 +851,11 @@ export const ProfilePage: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <div className="relative shrink-0">
-              <CandidateAvatar name={currentUser.name} photoUrl={currentUser.photo_url} size="xl" />
+              <CandidateAvatar
+                name={currentUser.name}
+                photoUrl={currentUser.photo_url || myCandidate?.photo_url}
+                size="xl"
+              />
               <label
                 title="Unggah foto profil (JPG/PNG)"
                 className={`absolute -bottom-1.5 -right-1.5 w-8 h-8 rounded-xl bg-[#087F75] text-white border-2 border-white flex items-center justify-center shadow-sm transition-colors ${
@@ -799,7 +877,7 @@ export const ProfilePage: React.FC = () => {
               </label>
             </div>
             <div>
-              <h2 className="text-lg font-bold text-[#243331]">{currentUser.name}</h2>
+              <h2 className="text-lg font-bold text-[#243331]">{displayProfileName}</h2>
               <p className="text-xs text-[#71817E]">{currentUser.email}</p>
               <p className="text-xs font-semibold text-[#087F75] mt-1">
                 {ROLE_LABELS[currentUser.role]} · {currentUser.institution}
@@ -867,21 +945,60 @@ export const ProfilePage: React.FC = () => {
             Perbarui Informasi Profil Akun
           </div>
           <p className="text-xs text-[#71817E] mt-1">
-            Perubahan data profil akan otomatis diperbarui pada Beranda dan biodata Pendaftaran Saya.
+            {isCandidateLocked
+              ? 'Biodata pendaftaran Anda sedang dalam pemeriksaan/terverifikasi. Perubahan di sini memperbarui profil akun Anda.'
+              : 'Perubahan data profil akan otomatis disinkronkan dua arah dengan Beranda dan biodata Pendaftaran Saya.'}
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-semibold mb-1">Nama Lengkap &amp; Gelar</label>
-            <input
-              type="text"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              className="w-full min-h-[42px] rounded-xl border border-[#E3ECE9] px-3 py-2 text-sm"
-              required
-            />
-          </div>
+          {myCandidate ? (
+            <>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold mb-1">Nama Lengkap (Tanpa Gelar)</label>
+                <input
+                  type="text"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  className="w-full min-h-[42px] rounded-xl border border-[#E3ECE9] px-3 py-2 text-sm"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Gelar Akademik Depan</label>
+                <input
+                  type="text"
+                  disabled={isCandidateLocked}
+                  placeholder="Contoh: Prof., Dr., H."
+                  value={form.front_title}
+                  onChange={(e) => setForm({ ...form, front_title: e.target.value })}
+                  className="w-full min-h-[42px] rounded-xl border border-[#E3ECE9] px-3 py-2 text-sm disabled:bg-[#F4F8F7]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Gelar Akademik Belakang</label>
+                <input
+                  type="text"
+                  disabled={isCandidateLocked}
+                  placeholder="Contoh: S.Pd., M.Pd., Ph.D."
+                  value={form.academic_title}
+                  onChange={(e) => setForm({ ...form, academic_title: e.target.value })}
+                  className="w-full min-h-[42px] rounded-xl border border-[#E3ECE9] px-3 py-2 text-sm disabled:bg-[#F4F8F7]"
+                />
+              </div>
+            </>
+          ) : (
+            <div>
+              <label className="block text-xs font-semibold mb-1">Nama Lengkap &amp; Gelar</label>
+              <input
+                type="text"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                className="w-full min-h-[42px] rounded-xl border border-[#E3ECE9] px-3 py-2 text-sm"
+                required
+              />
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold mb-1">NIDN / NIDK / NUPTK / NIP</label>
             <input
@@ -927,7 +1044,7 @@ export const ProfilePage: React.FC = () => {
               className="w-full min-h-[42px] rounded-xl border border-[#E3ECE9] px-3 py-2 text-sm"
             />
           </div>
-          <div className="sm:col-span-2">
+          <div className={myCandidate ? 'sm:col-span-2' : ''}>
             <label className="block text-xs font-semibold mb-1">Jabatan Akademik / Fungsional</label>
             <input
               type="text"

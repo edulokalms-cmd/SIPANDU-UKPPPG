@@ -79,6 +79,23 @@ function tsToIso(val: unknown): string {
   return new Date().toISOString();
 }
 
+function upsertByKey<T>(list: T[], item: T, getKey: (x: T) => string): T[] {
+  const key = getKey(item);
+  let replaced = false;
+  const next: T[] = [];
+  for (const existing of list) {
+    if (getKey(existing) === key) {
+      if (!replaced) {
+        next.push(item);
+        replaced = true;
+      }
+    } else {
+      next.push(existing);
+    }
+  }
+  return replaced ? next : [item, ...next];
+}
+
 function mapCandidateDoc(x: Record<string, unknown>): Candidate {
   return {
     candidate_id: String(x.candidate_id || ''),
@@ -213,7 +230,18 @@ interface AppDataContextValue {
 
   // Mutations
   saveUser: (user: Omit<UserProfile, 'created_at'> & { created_at?: string }, isNew: boolean) => Promise<void>;
-  updateMyProfile: (updates: Partial<Pick<UserProfile, 'name' | 'phone' | 'photo_url' | 'faculty' | 'study_program' | 'position' | 'employee_id' | 'institution'>>) => Promise<void>;
+  deleteUser: (uid: string, options?: { deleteLinkedCandidate?: boolean }) => Promise<void>;
+  updateMyProfile: (
+    updates: Partial<
+      Pick<
+        UserProfile,
+        'name' | 'phone' | 'photo_url' | 'faculty' | 'study_program' | 'position' | 'employee_id' | 'institution'
+      >
+    > & {
+      front_title?: string;
+      academic_title?: string;
+    }
+  ) => Promise<void>;
   uploadMyProfilePhoto: (
     file: File,
     onProgress?: (info: fsService.UploadProgressInfo) => void
@@ -246,12 +274,15 @@ interface AppDataContextValue {
     }
   ) => Promise<CandidateInvitation>;
   revokeInvitation: (invitationId: string) => Promise<void>;
+  deleteInvitation: (invitationId: string, options?: { deleteLinkedCandidate?: boolean }) => Promise<void>;
   importInvitationsBatch: (rows: ImportedInvitationRow[]) => Promise<number>;
   claimInvitation: (inv: CandidateInvitation) => Promise<void>;
   saveEvent: (evt: VotingEvent, isNew: boolean, candidateIds?: string[], voterUids?: string[]) => Promise<void>;
+  deleteEvent: (eventId: string) => Promise<void>;
   submitRecommendation: (eventId: string, selectedCandidateIds: string[]) => Promise<VoterParticipation>;
   publishTallies: (eventId: string) => Promise<void>;
   saveAnnouncement: (ann: Announcement, isNew: boolean) => Promise<void>;
+  deleteAnnouncement: (announcementId: string) => Promise<void>;
   sendNotification: (notif: Omit<AppNotification, 'notification_id' | 'created_at' | 'is_read'>) => Promise<void>;
   markNotificationAsRead: (notificationId: string) => Promise<void>;
   saveSettings: (nextSettings: SystemSettings) => Promise<void>;
@@ -1261,13 +1292,13 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       created_at: user.created_at || new Date().toISOString(),
     };
     if (isDemoMode) {
-      setUsers((prev) => (isNew ? [next, ...prev] : prev.map((u) => (u.uid === next.uid ? next : u))));
+      setUsers((prev) => upsertByKey(prev, next, (u) => u.uid));
       appendDemoAudit(isNew ? 'TAMBAH_PENGGUNA' : 'UBAH_PENGGUNA', 'users', next.uid, `${isNew ? 'Menambahkan' : 'Memperbarui'} akun ${next.name} (${next.role}).`);
       showToast(isNew ? 'Pengguna ditambahkan (DEMO)' : 'Data pengguna diperbarui (DEMO)', 'success');
       return;
     }
     await fsService.upsertUserProfile(user, isNew);
-    setUsers((prev) => (isNew ? [next, ...prev] : prev.map((u) => (u.uid === next.uid ? next : u))));
+    setUsers((prev) => upsertByKey(prev, next, (u) => u.uid));
     if (currentUser) {
       await safeLogAuditEvent({
         actorUid: currentUser.uid,
@@ -1281,8 +1312,72 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast(isNew ? 'Pengguna berhasil ditambahkan' : 'Data pengguna berhasil diperbarui', 'success');
   };
 
+  const deleteUser = async (uid: string, options?: { deleteLinkedCandidate?: boolean }) => {
+    if (!currentUser) return;
+    if (uid === currentUser.uid) {
+      showToast('Tidak dapat menghapus akun sendiri', 'warning', 'Gunakan akun Super Admin lain jika ingin menghapus akun ini.');
+      return;
+    }
+    const target = users.find((u) => u.uid === uid);
+    const linkedCandidates = options?.deleteLinkedCandidate
+      ? candidates.filter((c) => c.applicant_uid === uid)
+      : [];
+    const linkedIds = new Set(linkedCandidates.map((c) => c.candidate_id));
+
+    if (isDemoMode) {
+      setUsers((prev) => prev.filter((u) => u.uid !== uid));
+      if (linkedIds.size > 0) {
+        setCandidates((prev) => prev.filter((c) => !linkedIds.has(c.candidate_id)));
+        setDocuments((prev) => prev.filter((d) => !linkedIds.has(d.candidate_id)));
+        setEventCandidates((prev) => prev.filter((ec) => !linkedIds.has(ec.candidate_id)));
+      }
+      appendDemoAudit(
+        'HAPUS_PENGGUNA',
+        'users',
+        uid,
+        `Menghapus akun pengguna ${target?.name || uid} (${target?.email || '-'})${linkedIds.size > 0 ? ` beserta ${linkedIds.size} data calon terkait` : ''}.`
+      );
+      showToast('Pengguna dihapus (DEMO)', 'success');
+      return;
+    }
+
+    await fsService.removeUserProfile(uid);
+    for (const c of linkedCandidates) {
+      await fsService.removeCandidate(c.candidate_id);
+    }
+    setUsers((prev) => prev.filter((u) => u.uid !== uid));
+    if (linkedIds.size > 0) {
+      setCandidates((prev) => prev.filter((c) => !linkedIds.has(c.candidate_id)));
+      setDocuments((prev) => prev.filter((d) => !linkedIds.has(d.candidate_id)));
+      setEventCandidates((prev) => prev.filter((ec) => !linkedIds.has(ec.candidate_id)));
+    }
+    await safeLogAuditEvent({
+      actorUid: currentUser.uid,
+      actorName: currentUser.name,
+      action: 'HAPUS_PENGGUNA',
+      targetType: 'users',
+      targetId: uid,
+      description: `Menghapus data akun pengguna ${target?.name || uid} (${target?.email || '-'})${linkedIds.size > 0 ? ` beserta ${linkedIds.size} data calon penguji terkait` : ''}.`,
+    });
+    showToast(
+      'Data pengguna berhasil dihapus',
+      'success',
+      linkedIds.size > 0
+        ? 'Data calon penguji dan dokumen terkait ikut dibersihkan.'
+        : 'Data calon penguji (bila ada) tetap dipertahankan.'
+    );
+  };
+
   const updateMyProfile = async (
-    updates: Partial<Pick<UserProfile, 'name' | 'phone' | 'photo_url' | 'faculty' | 'study_program' | 'position' | 'employee_id' | 'institution'>>
+    updates: Partial<
+      Pick<
+        UserProfile,
+        'name' | 'phone' | 'photo_url' | 'faculty' | 'study_program' | 'position' | 'employee_id' | 'institution'
+      >
+    > & {
+      front_title?: string;
+      academic_title?: string;
+    }
   ) => {
     if (!currentUser) return;
     const cleanUpdates: Partial<
@@ -1304,15 +1399,23 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const updatedUser: UserProfile = { ...currentUser, ...cleanUpdates };
     const now = new Date().toISOString();
+    const emailLower = currentUser.email.toLowerCase();
+    const myInv = invitations.find(
+      (i) =>
+        i.status !== 'revoked' &&
+        (i.claimed_by_uid === currentUser.uid || i.invited_email.toLowerCase() === emailLower)
+    );
     const editableCandidate = candidates.find(
       (c) =>
-        c.applicant_uid === currentUser.uid &&
+        (c.applicant_uid === currentUser.uid || (myInv?.candidate_id && c.candidate_id === myInv.candidate_id)) &&
         ['draft', 'perlu_perbaikan', 'menunggu_verifikasi'].includes(c.eligibility_status)
     );
 
     const buildSyncedCandidate = (cand: Candidate): Candidate => ({
       ...cand,
       ...(cleanUpdates.name !== undefined ? { name: cleanUpdates.name } : {}),
+      ...(updates.front_title !== undefined ? { front_title: updates.front_title.trim() } : {}),
+      ...(updates.academic_title !== undefined ? { academic_title: updates.academic_title.trim() } : {}),
       ...(cleanUpdates.institution !== undefined ? { institution: cleanUpdates.institution } : {}),
       ...(cleanUpdates.faculty !== undefined ? { faculty: cleanUpdates.faculty } : {}),
       ...(cleanUpdates.study_program !== undefined ? { study_program: cleanUpdates.study_program } : {}),
@@ -1340,9 +1443,11 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
 
-    await fsService.updateOwnProfile(currentUser.uid, cleanUpdates);
-    setCurrentUser(updatedUser);
-    setUsers((prev) => prev.map((u) => (u.uid === updatedUser.uid ? updatedUser : u)));
+    if (Object.keys(cleanUpdates).length > 0) {
+      await fsService.updateOwnProfile(currentUser.uid, cleanUpdates);
+      setCurrentUser(updatedUser);
+      setUsers((prev) => prev.map((u) => (u.uid === updatedUser.uid ? updatedUser : u)));
+    }
 
     let syncedCandSuccess = false;
     if (editableCandidate) {
@@ -1524,9 +1629,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const saveCandidate = async (candidate: Candidate, isNew: boolean) => {
     if (isDemoMode) {
-      setCandidates((prev) =>
-        isNew ? [candidate, ...prev] : prev.map((c) => (c.candidate_id === candidate.candidate_id ? candidate : c))
-      );
+      setCandidates((prev) => upsertByKey(prev, candidate, (c) => c.candidate_id));
       appendDemoAudit(
         isNew ? 'TAMBAH_CALON' : 'VERIFIKASI_CALON',
         'candidates',
@@ -1537,9 +1640,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
     await fsService.saveCandidate(candidate, isNew);
-    setCandidates((prev) =>
-      isNew ? [candidate, ...prev] : prev.map((c) => (c.candidate_id === candidate.candidate_id ? candidate : c))
-    );
+    setCandidates((prev) => upsertByKey(prev, candidate, (c) => c.candidate_id));
     if (currentUser) {
       await safeLogAuditEvent({
         actorUid: currentUser.uid,
@@ -1573,12 +1674,34 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updated_at: now,
     };
 
+    const trimmedName = (nextCandidate.name || '').trim();
+    const profileSyncUpdates: Partial<
+      Pick<
+        UserProfile,
+        'name' | 'phone' | 'photo_url' | 'faculty' | 'study_program' | 'position' | 'employee_id' | 'institution'
+      >
+    > = {
+      ...(trimmedName.length >= 2 ? { name: trimmedName } : {}),
+      institution: (nextCandidate.institution || '').trim() || 'Universitas Hamzanwadi',
+      faculty: (nextCandidate.faculty || '').trim(),
+      study_program: (nextCandidate.study_program || '').trim(),
+      position: (nextCandidate.academic_rank || '').trim(),
+      employee_id: (nextCandidate.nidn_or_nuptk || '').trim(),
+      phone: (nextCandidate.phone || '').trim(),
+      ...(nextCandidate.photo_url ? { photo_url: nextCandidate.photo_url.trim() } : {}),
+    };
+    const syncedUserProfile: UserProfile = {
+      ...currentUser,
+      ...profileSyncUpdates,
+    };
+    const hasProfileDiff = (
+      Object.keys(profileSyncUpdates) as Array<keyof typeof profileSyncUpdates>
+    ).some((key) => (currentUser[key] || '') !== (profileSyncUpdates[key] || ''));
+
     if (isDemoMode) {
-      setCandidates((prev) =>
-        isNew
-          ? [nextCandidate, ...prev]
-          : prev.map((c) => (c.candidate_id === nextCandidate.candidate_id ? nextCandidate : c))
-      );
+      setCandidates((prev) => upsertByKey(prev, nextCandidate, (c) => c.candidate_id));
+      setCurrentUser(syncedUserProfile);
+      setUsers((prev) => prev.map((u) => (u.uid === syncedUserProfile.uid ? syncedUserProfile : u)));
       if (linkedInvitation) {
         setInvitations((prev) =>
           prev.map((inv) =>
@@ -1603,7 +1726,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
       showToast(
         submitNow ? 'Pendaftaran dikirim untuk verifikasi (DEMO)' : 'Draft pendaftaran disimpan (DEMO)',
-        'success'
+        'success',
+        'Data profil akun dan beranda Anda otomatis diperbarui.'
       );
       return;
     }
@@ -1620,6 +1744,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await fsService.updateCandidateByApplicant(nextCandidate);
     }
 
+    setCandidates((prev) => upsertByKey(prev, nextCandidate, (c) => c.candidate_id));
+
     if (
       linkedInvitation &&
       linkedInvitation.status !== 'completed' &&
@@ -1634,12 +1760,36 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         candidateId: nextCandidate.candidate_id,
         status: submitNow ? 'completed' : 'claimed',
       });
+      setInvitations((prev) =>
+        prev.map((inv) =>
+          inv.invitation_id === linkedInvitation.invitation_id
+            ? {
+                ...inv,
+                status: submitNow ? 'completed' : 'claimed',
+                claimed_by_uid: currentUser.uid,
+                claimed_at: inv.claimed_at || now,
+                candidate_id: nextCandidate.candidate_id,
+                updated_at: now,
+              }
+            : inv
+        )
+      );
+    }
+
+    if (hasProfileDiff) {
+      try {
+        await fsService.updateOwnProfile(currentUser.uid, profileSyncUpdates);
+        setCurrentUser(syncedUserProfile);
+        setUsers((prev) => prev.map((u) => (u.uid === syncedUserProfile.uid ? syncedUserProfile : u)));
+      } catch (profileSyncErr) {
+        console.warn('Sinkronisasi data profil akun dari pendaftaran gagal:', profileSyncErr);
+      }
     }
 
     try {
       await fsService.logAuditEvent({
         actorUid: currentUser.uid,
-        actorName: currentUser.name || 'Pengguna',
+        actorName: syncedUserProfile.name || currentUser.name || 'Pengguna',
         action: submitNow ? 'KIRIM_PENDAFTARAN' : 'SIMPAN_DRAFT_PENDAFTARAN',
         targetType: 'candidates',
         targetId: nextCandidate.candidate_id,
@@ -1653,7 +1803,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       submitNow
         ? 'Berkas pendaftaran berhasil dikirim untuk verifikasi Admin.'
         : 'Draft pendaftaran berhasil disimpan.',
-      'success'
+      'success',
+      'Biodata profil akun, beranda, dan sidebar Anda otomatis disinkronkan.'
     );
   };
 
@@ -1721,14 +1872,34 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteCandidate = async (candidateId: string) => {
+    const target = candidates.find((c) => c.candidate_id === candidateId);
     if (isDemoMode) {
       setCandidates((prev) => prev.filter((c) => c.candidate_id !== candidateId));
-      appendDemoAudit('HAPUS_CALON', 'candidates', candidateId, 'Menghapus calon penguji.');
+      setDocuments((prev) => prev.filter((d) => d.candidate_id !== candidateId));
+      setEventCandidates((prev) => prev.filter((ec) => ec.candidate_id !== candidateId));
+      appendDemoAudit(
+        'HAPUS_CALON',
+        'candidates',
+        candidateId,
+        `Menghapus calon penguji ${target?.name || candidateId}.`
+      );
       showToast('Calon dihapus (DEMO)', 'success');
       return;
     }
     await fsService.removeCandidate(candidateId);
     setCandidates((prev) => prev.filter((c) => c.candidate_id !== candidateId));
+    setDocuments((prev) => prev.filter((d) => d.candidate_id !== candidateId));
+    setEventCandidates((prev) => prev.filter((ec) => ec.candidate_id !== candidateId));
+    if (currentUser) {
+      await safeLogAuditEvent({
+        actorUid: currentUser.uid,
+        actorName: currentUser.name,
+        action: 'HAPUS_CALON',
+        targetType: 'candidates',
+        targetId: candidateId,
+        description: `Menghapus data calon penguji ${target?.name || candidateId}.`,
+      });
+    }
     showToast('Data calon berhasil dihapus', 'success');
   };
 
@@ -1738,9 +1909,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     isApplicantEdit = false
   ) => {
     if (isDemoMode) {
-      setDocuments((prev) =>
-        isNew ? [docItem, ...prev] : prev.map((d) => (d.document_id === docItem.document_id ? docItem : d))
-      );
+      setDocuments((prev) => upsertByKey(prev, docItem, (d) => d.document_id));
       appendDemoAudit(
         isNew ? 'UNGGAH_DOKUMEN' : 'VERIFIKASI_DOKUMEN',
         'candidate_documents',
@@ -1751,9 +1920,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return;
     }
     await fsService.saveCandidateDocument(docItem, isNew, isApplicantEdit);
-    setDocuments((prev) =>
-      isNew ? [docItem, ...prev] : prev.map((d) => (d.document_id === docItem.document_id ? docItem : d))
-    );
+    setDocuments((prev) => upsertByKey(prev, docItem, (d) => d.document_id));
     if (currentUser) {
       await safeLogAuditEvent({
         actorUid: currentUser.uid,
@@ -1889,7 +2056,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updated_at: now,
       };
       if (isDemoMode) {
-        setCandidates((prev) => [preCandidate, ...prev]);
+        setCandidates((prev) => upsertByKey(prev, preCandidate, (c) => c.candidate_id));
       } else {
         await fsService.saveCandidate(preCandidate, true);
       }
@@ -1915,7 +2082,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     if (isDemoMode) {
-      setInvitations((prev) => [inv, ...prev]);
+      setInvitations((prev) => upsertByKey(prev, inv, (i) => i.invitation_id));
       appendDemoAudit(
         'KIRIM_UNDANGAN',
         'candidate_invitations',
@@ -1927,7 +2094,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     await fsService.saveInvitation(inv, true);
-    setInvitations((prev) => [inv, ...prev]);
+    setInvitations((prev) => upsertByKey(prev, inv, (i) => i.invitation_id));
     await safeLogAuditEvent({
       actorUid: currentUser.uid,
       actorName: currentUser.name,
@@ -1967,6 +2134,62 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast('Undangan berhasil dibatalkan', 'info');
   };
 
+  const deleteInvitation = async (
+    invitationId: string,
+    options?: { deleteLinkedCandidate?: boolean }
+  ) => {
+    const target = invitations.find((i) => i.invitation_id === invitationId);
+    if (!currentUser) return;
+    const linkedCand = options?.deleteLinkedCandidate
+      ? candidates.find(
+          (c) =>
+            (target?.candidate_id && c.candidate_id === target.candidate_id) ||
+            c.invitation_id === invitationId
+        )
+      : undefined;
+
+    if (isDemoMode) {
+      setInvitations((prev) => prev.filter((i) => i.invitation_id !== invitationId));
+      if (linkedCand) {
+        setCandidates((prev) => prev.filter((c) => c.candidate_id !== linkedCand.candidate_id));
+        setDocuments((prev) => prev.filter((d) => d.candidate_id !== linkedCand.candidate_id));
+        setEventCandidates((prev) => prev.filter((ec) => ec.candidate_id !== linkedCand.candidate_id));
+      }
+      appendDemoAudit(
+        'HAPUS_UNDANGAN',
+        'candidate_invitations',
+        invitationId,
+        `Menghapus undangan untuk ${target?.invited_name || invitationId}${linkedCand ? ' beserta data praregistrasi calon terkait' : ''}.`
+      );
+      showToast('Undangan dihapus (DEMO)', 'success');
+      return;
+    }
+
+    await fsService.removeInvitation(invitationId);
+    if (linkedCand) {
+      await fsService.removeCandidate(linkedCand.candidate_id);
+      setCandidates((prev) => prev.filter((c) => c.candidate_id !== linkedCand.candidate_id));
+      setDocuments((prev) => prev.filter((d) => d.candidate_id !== linkedCand.candidate_id));
+      setEventCandidates((prev) => prev.filter((ec) => ec.candidate_id !== linkedCand.candidate_id));
+    }
+    setInvitations((prev) => prev.filter((i) => i.invitation_id !== invitationId));
+    await safeLogAuditEvent({
+      actorUid: currentUser.uid,
+      actorName: currentUser.name,
+      action: 'HAPUS_UNDANGAN',
+      targetType: 'candidate_invitations',
+      targetId: invitationId,
+      description: `Menghapus data undangan calon penguji ${target?.invited_name || invitationId} (${target?.invited_email || '-'})${linkedCand ? ' beserta data calon terkait' : ''}.`,
+    });
+    showToast(
+      'Data undangan berhasil dihapus',
+      'success',
+      linkedCand
+        ? 'Data praregistrasi calon penguji terkait ikut dihapus.'
+        : 'Data calon penguji (bila sudah ada) tetap dipertahankan.'
+    );
+  };
+
   const importInvitationsBatch = async (rows: ImportedInvitationRow[]): Promise<number> => {
     if (!currentUser) return 0;
     const activeEmails = new Set(
@@ -2001,9 +2224,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     voterUids?: string[]
   ) => {
     if (isDemoMode) {
-      setEvents((prev) =>
-        isNew ? [evt, ...prev] : prev.map((e) => (e.event_id === evt.event_id ? evt : e))
-      );
+      setEvents((prev) => upsertByKey(prev, evt, (e) => e.event_id));
       if (candidateIds) {
         setEventCandidates((prev) => {
           const others = prev.filter((ec) => ec.event_id !== evt.event_id);
@@ -2047,7 +2268,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     await fsService.saveVotingEvent(evt, isNew);
-    setEvents((prev) => (isNew ? [evt, ...prev] : prev.map((e) => (e.event_id === evt.event_id ? evt : e))));
+    setEvents((prev) => upsertByKey(prev, evt, (e) => e.event_id));
     if (candidateIds) {
       const mapped = candidateIds.map((cid) => ({
         candidate_id: cid,
@@ -2069,6 +2290,37 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     }
     showToast(isNew ? 'Gelombang berhasil dibuat' : 'Gelombang berhasil diperbarui', 'success');
+  };
+
+  const deleteEvent = async (eventId: string) => {
+    const target = events.find((e) => e.event_id === eventId);
+    if (!currentUser) return;
+    if (isDemoMode) {
+      setEvents((prev) => prev.filter((e) => e.event_id !== eventId));
+      setEventCandidates((prev) => prev.filter((ec) => ec.event_id !== eventId));
+      setEventVoters((prev) => prev.filter((ev) => ev.event_id !== eventId));
+      appendDemoAudit(
+        'HAPUS_GELOMBANG',
+        'voting_events',
+        eventId,
+        `Menghapus gelombang pendaftaran ${target?.event_name || eventId}.`
+      );
+      showToast('Gelombang pendaftaran dihapus (DEMO)', 'success');
+      return;
+    }
+    await fsService.removeVotingEvent(eventId);
+    setEvents((prev) => prev.filter((e) => e.event_id !== eventId));
+    setEventCandidates((prev) => prev.filter((ec) => ec.event_id !== eventId));
+    setEventVoters((prev) => prev.filter((ev) => ev.event_id !== eventId));
+    await safeLogAuditEvent({
+      actorUid: currentUser.uid,
+      actorName: currentUser.name,
+      action: 'HAPUS_GELOMBANG',
+      targetType: 'voting_events',
+      targetId: eventId,
+      description: `Menghapus gelombang pendaftaran ${target?.event_name || eventId}.`,
+    });
+    showToast('Gelombang pendaftaran berhasil dihapus', 'success');
   };
 
   const submitRecommendation = async (
@@ -2181,17 +2433,41 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const saveAnnouncement = async (ann: Announcement, isNew: boolean) => {
     if (isDemoMode) {
-      setAnnouncements((prev) =>
-        isNew ? [ann, ...prev] : prev.map((a) => (a.announcement_id === ann.announcement_id ? ann : a))
-      );
+      setAnnouncements((prev) => upsertByKey(prev, ann, (a) => a.announcement_id));
       showToast('Pengumuman disimpan (DEMO)', 'success');
       return;
     }
     await fsService.saveAnnouncement(ann, isNew);
-    setAnnouncements((prev) =>
-      isNew ? [ann, ...prev] : prev.map((a) => (a.announcement_id === ann.announcement_id ? ann : a))
-    );
+    setAnnouncements((prev) => upsertByKey(prev, ann, (a) => a.announcement_id));
     showToast('Pengumuman berhasil disimpan', 'success');
+  };
+
+  const deleteAnnouncement = async (announcementId: string) => {
+    const target = announcements.find((a) => a.announcement_id === announcementId);
+    if (isDemoMode) {
+      setAnnouncements((prev) => prev.filter((a) => a.announcement_id !== announcementId));
+      appendDemoAudit(
+        'HAPUS_PENGUMUMAN',
+        'announcements',
+        announcementId,
+        `Menghapus pengumuman ${target?.title || announcementId}.`
+      );
+      showToast('Pengumuman dihapus (DEMO)', 'success');
+      return;
+    }
+    await fsService.removeAnnouncement(announcementId);
+    setAnnouncements((prev) => prev.filter((a) => a.announcement_id !== announcementId));
+    if (currentUser) {
+      await safeLogAuditEvent({
+        actorUid: currentUser.uid,
+        actorName: currentUser.name,
+        action: 'HAPUS_PENGUMUMAN',
+        targetType: 'announcements',
+        targetId: announcementId,
+        description: `Menghapus pengumuman ${target?.title || announcementId}.`,
+      });
+    }
+    showToast('Pengumuman berhasil dihapus', 'success');
   };
 
   const sendNotification = async (
@@ -2302,6 +2578,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         resetDemoData,
         logout,
         saveUser,
+        deleteUser,
         updateMyProfile,
         uploadMyProfilePhoto,
         importVotersBatch,
@@ -2314,12 +2591,15 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         deleteApplicantDocument,
         createInvitation,
         revokeInvitation,
+        deleteInvitation,
         importInvitationsBatch,
         claimInvitation,
         saveEvent,
+        deleteEvent,
         submitRecommendation,
         publishTallies,
         saveAnnouncement,
+        deleteAnnouncement,
         sendNotification,
         markNotificationAsRead,
         saveSettings,

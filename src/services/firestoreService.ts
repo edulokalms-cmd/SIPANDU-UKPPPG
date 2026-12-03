@@ -229,6 +229,15 @@ export async function fetchAllUsers(): Promise<UserProfile[]> {
   }
 }
 
+export async function removeUserProfile(uid: string): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 function sanitizeChecklist(
   checklist?: Partial<Candidate['checklist']>
 ): Candidate['checklist'] {
@@ -372,6 +381,20 @@ export async function claimInvitedCandidateRecord(
 export async function removeCandidate(candidateId: string): Promise<void> {
   const path = `candidates/${candidateId}`;
   try {
+    const docSnap = await getDocs(
+      query(collection(db, 'candidate_documents'), where('candidate_id', '==', candidateId))
+    );
+    await Promise.all(
+      docSnap.docs.map((d) => deleteDoc(doc(db, 'candidate_documents', d.id)))
+    );
+
+    const ecSnap = await getDocs(
+      query(collection(db, 'event_candidates'), where('candidate_id', '==', candidateId))
+    );
+    await Promise.all(
+      ecSnap.docs.map((d) => deleteDoc(doc(db, 'event_candidates', d.id)))
+    );
+
     await deleteDoc(doc(db, 'candidates', candidateId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -871,6 +894,38 @@ export async function saveVotingEvent(evt: VotingEvent, isNew: boolean): Promise
   }
 }
 
+export async function removeInvitation(invitationId: string): Promise<void> {
+  const path = `candidate_invitations/${invitationId}`;
+  try {
+    await deleteDoc(doc(db, 'candidate_invitations', invitationId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function removeVotingEvent(eventId: string): Promise<void> {
+  const path = `voting_events/${eventId}`;
+  try {
+    const ecSnap = await getDocs(
+      query(collection(db, 'event_candidates'), where('event_id', '==', eventId))
+    );
+    await Promise.all(
+      ecSnap.docs.map((d) => deleteDoc(doc(db, 'event_candidates', d.id)))
+    );
+
+    const evSnap = await getDocs(
+      query(collection(db, 'event_voters'), where('event_id', '==', eventId))
+    );
+    await Promise.all(
+      evSnap.docs.map((d) => deleteDoc(doc(db, 'event_voters', d.id)))
+    );
+
+    await deleteDoc(doc(db, 'voting_events', eventId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function syncEventCandidates(
   eventId: string,
   candidates: { candidate_id: string; candidate_type: 'dosen' | 'guru_pamong' }[],
@@ -1062,6 +1117,15 @@ export async function saveAnnouncement(ann: Announcement, isNew: boolean): Promi
     }
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function removeAnnouncement(announcementId: string): Promise<void> {
+  const path = `announcements/${announcementId}`;
+  try {
+    await deleteDoc(doc(db, 'announcements', announcementId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

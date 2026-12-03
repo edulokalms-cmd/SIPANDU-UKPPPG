@@ -9,9 +9,11 @@ import {
   Search,
   Send,
   Settings,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { DataTablePagination } from '../components/DataTablePagination';
 import { EmptyState } from '../components/EmptyState';
 import { ExcelImportModal } from '../components/ExcelImportModal';
@@ -23,9 +25,10 @@ import {
   parseImportedInvitationsFile,
   type ImportedInvitationRow,
 } from '../services/reportExportService';
-import type { CandidateType, InvitationStatus } from '../types';
+import type { CandidateInvitation, CandidateType, InvitationStatus } from '../types';
 import {
   CANDIDATE_TYPE_LABELS,
+  ELIGIBILITY_LABELS,
   formatDateTimeId,
   REGISTRATION_MODE_LABELS,
 } from '../utils/formatters';
@@ -37,6 +40,7 @@ export const InvitationsPage: React.FC = () => {
     settings,
     createInvitation,
     revokeInvitation,
+    deleteInvitation,
     importInvitationsBatch,
   } = useAppData();
   const { showToast } = useToast();
@@ -50,6 +54,50 @@ export const InvitationsPage: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deletingTarget, setDeletingTarget] = useState<CandidateInvitation | null>(null);
+  const [deleteLinkedCand, setDeleteLinkedCand] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const linkedInvCandidate = useMemo(() => {
+    if (!deletingTarget) return undefined;
+    return candidates.find(
+      (c) =>
+        (deletingTarget.candidate_id && c.candidate_id === deletingTarget.candidate_id) ||
+        c.invitation_id === deletingTarget.invitation_id
+    );
+  }, [candidates, deletingTarget]);
+
+  const openDeleteModal = (inv: CandidateInvitation) => {
+    const linked = candidates.find(
+      (c) =>
+        (inv.candidate_id && c.candidate_id === inv.candidate_id) ||
+        c.invitation_id === inv.invitation_id
+    );
+    const shouldAutoClean = Boolean(
+      linked && ['draft', 'perlu_perbaikan', 'tidak_memenuhi_syarat'].includes(linked.eligibility_status)
+    );
+    setDeleteLinkedCand(shouldAutoClean);
+    setDeletingTarget(inv);
+  };
+
+  const handleConfirmDeleteInvitation = async () => {
+    if (!deletingTarget) return;
+    setDeleting(true);
+    try {
+      await deleteInvitation(deletingTarget.invitation_id, {
+        deleteLinkedCandidate: deleteLinkedCand,
+      });
+      setDeletingTarget(null);
+    } catch (err) {
+      showToast(
+        'Gagal menghapus undangan',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const [form, setForm] = useState({
     invited_name: '',
@@ -308,16 +356,26 @@ export const InvitationsPage: React.FC = () => {
                         {formatDateTimeId(inv.updated_at)}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        {(inv.status === 'pending' || inv.status === 'claimed') && (
+                        <div className="inline-flex items-center gap-1.5">
+                          {(inv.status === 'pending' || inv.status === 'claimed') && (
+                            <button
+                              type="button"
+                              onClick={() => revokeInvitation(inv.invitation_id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 whitespace-nowrap"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                              Batalkan
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => revokeInvitation(inv.invitation_id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap"
+                            onClick={() => openDeleteModal(inv)}
+                            title="Hapus undangan"
+                            className="p-2 rounded-lg border border-red-200 bg-red-50/80 text-red-700 hover:bg-red-100"
                           >
-                            <Ban className="w-3.5 h-3.5" />
-                            Batalkan
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -350,15 +408,25 @@ export const InvitationsPage: React.FC = () => {
                     <Copy className="w-3 h-3" />
                   </button>
                 </div>
-                {(inv.status === 'pending' || inv.status === 'claimed') && (
+                <div className="flex gap-2">
+                  {(inv.status === 'pending' || inv.status === 'claimed') && (
+                    <button
+                      type="button"
+                      onClick={() => revokeInvitation(inv.invitation_id)}
+                      className="flex-1 min-h-[38px] rounded-xl border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-800"
+                    >
+                      Batalkan Undangan
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => revokeInvitation(inv.invitation_id)}
-                    className="w-full min-h-[38px] rounded-xl border border-red-200 bg-red-50 text-xs font-semibold text-red-700"
+                    onClick={() => openDeleteModal(inv)}
+                    className="min-h-[38px] px-3 rounded-xl border border-red-200 bg-red-50 text-xs font-semibold text-red-700 inline-flex items-center justify-center gap-1"
                   >
-                    Batalkan Undangan
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Hapus
                   </button>
-                )}
+                </div>
               </div>
             ))}
           </div>
@@ -541,6 +609,39 @@ export const InvitationsPage: React.FC = () => {
         ]}
         onConfirmImport={importInvitationsBatch}
       />
+
+      <ConfirmDeleteModal
+        open={Boolean(deletingTarget)}
+        title="Hapus Data Undangan?"
+        description="Data undangan calon penguji ini akan dihapus dari daftar undangan."
+        itemLabel={
+          deletingTarget
+            ? `${deletingTarget.invited_name} (${deletingTarget.invited_email} · ${deletingTarget.invitation_code})`
+            : undefined
+        }
+        loading={deleting}
+        onCancel={() => setDeletingTarget(null)}
+        onConfirm={handleConfirmDeleteInvitation}
+      >
+        {linkedInvCandidate && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2 text-xs">
+            <p className="font-semibold text-amber-900">
+              Undangan ini terhubung dengan data calon penguji (Status: {ELIGIBILITY_LABELS[linkedInvCandidate.eligibility_status]}).
+            </p>
+            <label className="flex items-start gap-2 pt-0.5 text-[#243331] font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deleteLinkedCand}
+                onChange={(e) => setDeleteLinkedCand(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-red-600 shrink-0"
+              />
+              <span>
+                Sekaligus hapus data calon tersebut di menu <strong>Data Calon Penguji</strong> &amp; dokumennya
+              </span>
+            </label>
+          </div>
+        )}
+      </ConfirmDeleteModal>
     </div>
   );
 };

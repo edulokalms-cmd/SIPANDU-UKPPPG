@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { CandidateAvatar } from '../components/CandidateAvatar';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { DataTablePagination } from '../components/DataTablePagination';
 import { EmptyState } from '../components/EmptyState';
 import { ExcelImportModal } from '../components/ExcelImportModal';
@@ -29,10 +30,10 @@ import {
   type ImportedUserRow,
 } from '../services/reportExportService';
 import type { UserProfile, UserRole } from '../types';
-import { generateSafeId, ROLE_LABELS } from '../utils/formatters';
+import { ELIGIBILITY_LABELS, generateSafeId, ROLE_LABELS } from '../utils/formatters';
 
 export const UsersManagementPage: React.FC = () => {
-  const { users, currentUser, isDemoMode, dataLoading, saveUser, importVotersBatch } = useAppData();
+  const { users, candidates, currentUser, isDemoMode, dataLoading, saveUser, deleteUser, importVotersBatch } = useAppData();
   const { showToast } = useToast();
 
   const [search, setSearch] = useState('');
@@ -58,6 +59,40 @@ export const UsersManagementPage: React.FC = () => {
   });
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deletingTarget, setDeletingTarget] = useState<UserProfile | null>(null);
+  const [deleteLinkedCand, setDeleteLinkedCand] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const linkedUserCandidates = useMemo(
+    () => (deletingTarget ? candidates.filter((c) => c.applicant_uid === deletingTarget.uid) : []),
+    [candidates, deletingTarget]
+  );
+
+  const openDeleteModal = (u: UserProfile) => {
+    const linked = candidates.filter((c) => c.applicant_uid === u.uid);
+    const hasProtectedStatus = linked.some((c) =>
+      ['memenuhi_syarat', 'menunggu_verifikasi', 'dalam_pemeriksaan'].includes(c.eligibility_status)
+    );
+    setDeleteLinkedCand(linked.length > 0 && !hasProtectedStatus);
+    setDeletingTarget(u);
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!deletingTarget) return;
+    setDeleting(true);
+    try {
+      await deleteUser(deletingTarget.uid, { deleteLinkedCandidate: deleteLinkedCand });
+      setDeletingTarget(null);
+    } catch (err) {
+      showToast(
+        'Gagal menghapus pengguna',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const roleCounts = useMemo(() => {
     const counts: Record<'all' | UserRole, number> = {
@@ -368,6 +403,16 @@ export const UsersManagementPage: React.FC = () => {
                             )}
                           </button>
                         )}
+                        {canManageRoles && u.uid !== currentUser?.uid && (
+                          <button
+                            type="button"
+                            onClick={() => openDeleteModal(u)}
+                            className="p-2 rounded-lg border border-red-200 bg-red-50/70 text-red-700 hover:bg-red-100"
+                            title="Hapus pengguna"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -418,6 +463,16 @@ export const UsersManagementPage: React.FC = () => {
                       className="min-h-[40px] px-3 rounded-xl border border-[#E3ECE9] text-xs font-semibold text-[#075B55]"
                     >
                       {u.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                    </button>
+                  )}
+                  {canManageRoles && u.uid !== currentUser?.uid && (
+                    <button
+                      type="button"
+                      onClick={() => openDeleteModal(u)}
+                      className="min-h-[40px] px-3 rounded-xl border border-red-200 bg-red-50 text-xs font-semibold text-red-700 inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Hapus
                     </button>
                   )}
                 </div>
@@ -641,6 +696,42 @@ export const UsersManagementPage: React.FC = () => {
         ]}
         onConfirmImport={importVotersBatch}
       />
+
+      <ConfirmDeleteModal
+        open={Boolean(deletingTarget)}
+        title="Hapus Data Pengguna?"
+        description="Data profil akun pada daftar pengguna akan dihapus. Catatan: bila hanya ingin memblokir akses login akun ini, gunakan tombol Nonaktifkan."
+        itemLabel={deletingTarget ? `${deletingTarget.name} (${deletingTarget.email})` : undefined}
+        loading={deleting}
+        onCancel={() => setDeletingTarget(null)}
+        onConfirm={handleConfirmDeleteUser}
+      >
+        {linkedUserCandidates.length > 0 && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2 text-xs">
+            <p className="font-semibold text-amber-900">
+              Akun ini terhubung dengan {linkedUserCandidates.length} berkas pada menu Data Calon Penguji:
+            </p>
+            <ul className="list-disc pl-4 text-amber-800 space-y-0.5">
+              {linkedUserCandidates.map((c) => (
+                <li key={c.candidate_id}>
+                  {c.name} — <span className="font-semibold">{ELIGIBILITY_LABELS[c.eligibility_status]}</span>
+                </li>
+              ))}
+            </ul>
+            <label className="flex items-start gap-2 pt-1 text-[#243331] font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deleteLinkedCand}
+                onChange={(e) => setDeleteLinkedCand(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-red-600 shrink-0"
+              />
+              <span>
+                Sekaligus hapus data pada menu <strong>Data Calon Penguji</strong> beserta dokumen unggahannya
+              </span>
+            </label>
+          </div>
+        )}
+      </ConfirmDeleteModal>
     </div>
   );
 };
