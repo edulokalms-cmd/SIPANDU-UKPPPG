@@ -3,6 +3,7 @@
   "rewrites": [
     { "source": "/auth/callback", "destination": "/api/callback" },
     { "source": "/auth/callback/", "destination": "/api/callback" },
-    { "source": "/((?!api/|.*\\.[a-zA-Z0-9]+$).*)", "destination": "/index.html" }
+    { "source": "/api/(.*)", "destination": "/api?__path=$1" },
+    { "source": "/((?!api|.*\\.[a-zA-Z0-9]+$).*)", "destination": "/index.html" }
   ]
 }
