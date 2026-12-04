@@ -40,12 +40,12 @@ export interface DemoSnapshot {
   updatedAt: string;
 }
 
-const DEMO_SESSION_KEY = 'sipandu_ukin_demo_session_v1';
-const DEMO_SNAPSHOT_LS_KEY = 'sipandu_ukin_demo_snapshot_v1';
+const DEMO_SESSION_KEY = 'sipandu_ukin_demo_session_v2';
+const DEMO_SNAPSHOT_LS_KEY = 'sipandu_ukin_demo_snapshot_v2';
 const IDB_NAME = 'sipandu_ukin_local_db';
 const IDB_VERSION = 1;
 const IDB_STORE = 'demo_state';
-const IDB_KEY = 'current_snapshot';
+const IDB_KEY = 'current_snapshot_v2';
 
 let writeChain: Promise<void> = Promise.resolve();
 
