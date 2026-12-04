@@ -285,17 +285,24 @@ export function exportReportToPDF(payload: ReportPayload): void {
   doc.text(disclaimerLines, 18, noteY + 6);
 
   // Ruang tanda tangan pejabat berwenang
-  const sigY = noteY + 24;
-  if (sigY < 265) {
-    doc.setFontSize(9);
-    doc.text('Pancor, _______________________ 2026', 130, sigY);
-    doc.text('Mengetahui / Pejabat Berwenang,', 130, sigY + 5);
-    doc.text('Koordinator / Pimpinan PPG', 130, sigY + 10);
-    doc.line(130, sigY + 28, 192, sigY + 28);
-    doc.setFontSize(8);
-    doc.setTextColor(113, 129, 126);
-    doc.text('Nama & NIDN / NIP Pejabat Berwenang', 130, sigY + 33);
+  let sigY = noteY + 24;
+  if (sigY > 255) {
+    doc.addPage();
+    sigY = 25;
   }
+  doc.setFontSize(9);
+  doc.setTextColor(36, 51, 49);
+  doc.setFont('helvetica', 'normal');
+  doc.text('Pancor, _______________________ 2026', 124, sigY);
+  doc.text('a.n Rektor', 124, sigY + 5);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Wakil Rektor Bidang Akademik', 124, sigY + 10);
+
+  doc.text('Dr. Abdullah Muzakar, M.Si.', 124, sigY + 30);
+  doc.line(124, sigY + 31.5, 192, sigY + 31.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text('NIDN 0824027601', 124, sigY + 36);
 
   doc.save(`${payload.reportType}_${new Date().toISOString().slice(0, 10)}.pdf`);
 }

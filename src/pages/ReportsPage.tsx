@@ -323,13 +323,19 @@ export const ReportsPage: React.FC = () => {
             {settings.report_footer_note}
           </div>
 
-          {/* Ruang Tanda Tangan Kosong Resmi (tanpa nama/tanda tangan palsu) */}
+          {/* Ruang Tanda Tangan Resmi */}
           <div className="pt-6 flex justify-end">
-            <div className="w-64 text-xs text-[#243331] space-y-1">
-              <p>Pancor, _______________________ 2026</p>
-              <p className="font-semibold">Pejabat Berwenang / Pengelola PPG,</p>
-              <div className="h-16 border-b border-[#243331]/40" />
-              <p className="text-[11px] text-[#71817E]">Nama &amp; NIDN / NIP Pejabat Berwenang</p>
+            <div className="w-64 text-xs text-[#243331] space-y-0.5">
+              <p className="mb-1">Pancor, _______________________ 2026</p>
+              <p>a.n Rektor</p>
+              <p className="font-semibold">Wakil Rektor Bidang Akademik</p>
+              <div className="h-16" />
+              <p className="font-bold text-[#243331] underline underline-offset-4">
+                Dr. Abdullah Muzakar, M.Si.
+              </p>
+              <p className="text-[11px] font-medium text-[#243331]">
+                NIDN 0824027601
+              </p>
             </div>
           </div>
         </div>
